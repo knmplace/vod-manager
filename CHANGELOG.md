@@ -37,11 +37,13 @@ included.
 | TMDB review candidates narrowed to exact title and year | [#78](https://github.com/jstevenscl/vod-manager/pull/78) | ✅🔼 Included in upstream v0.3.17 |
 | Bulk AI only auto-applies picks whose year fits ours | [#79](https://github.com/jstevenscl/vod-manager/pull/79) | ✅🔼 Included in upstream v0.3.17 |
 | Episode air dates, release dates and the one-time fill job | [#83](https://github.com/jstevenscl/vod-manager/pull/83) | Included in upstream v0.3.20 |
+| Language review: wanted-language proposals, bulk language apply, larger batches | [#84](https://github.com/jstevenscl/vod-manager/pull/84) | ✅🔄 Open / draft |
 | Poster repair and Fix posters now button | — | ✅ Fork only; not yet proposed (the PRs it waited on, #74, #75, #77 and #78, shipped in v0.3.17) |
 | More poster choices and the tidier poster picker | — | ✅ Fork only; built on this fork's Missing Artwork picker, which has to go upstream first |
 
 ## 2026-12-03 (Language review: Spanish and other wanted languages, larger batches)
 
+- ✅🔄 Proposed upstream as [PR #84](https://github.com/jstevenscl/vod-manager/pull/84).
 - ✅ A mismatch with only one wanted language among several audio tracks (for
   example ES + TR) now proposes **Apply ES** and can be bulk approved. Before,
   it always asked for manual review.
