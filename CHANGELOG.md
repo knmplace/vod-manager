@@ -28,17 +28,28 @@ included.
 | Plex stale-source reconciliation | [#70](https://github.com/jstevenscl/vod-manager/pull/70) | Included in upstream v0.3.14 |
 | Language Mismatch Report and embedded-audio audit | [#69](https://github.com/jstevenscl/vod-manager/pull/69) | Withdrawn; replaced by #73 |
 | Language mismatch replacement: capacity holds and Unknown confirmation | [#73](https://github.com/jstevenscl/vod-manager/pull/73) | Included in upstream v0.3.16 |
-| Language review actions: all-unwanted archive proposals, visible progress, batch approval, and report scroll | [#75](https://github.com/jstevenscl/vod-manager/pull/75) | ✅🔄 Open / under review |
-| Confirmed language in source previews | [#76](https://github.com/jstevenscl/vod-manager/pull/76) | ✅🔄 Open / under review |
+| Language review actions: all-unwanted archive proposals, visible progress, batch approval, and report scroll | [#75](https://github.com/jstevenscl/vod-manager/pull/75) | ✅🔼 Included in upstream v0.3.17 |
+| Confirmed language in source previews | [#76](https://github.com/jstevenscl/vod-manager/pull/76) | ✅🔼 Included in upstream v0.3.17 |
 | Smart-category reconciliation toggle | [#71](https://github.com/jstevenscl/vod-manager/pull/71) | Included in upstream v0.3.15 |
 | Configuration and reporting page navigation | [#72](https://github.com/jstevenscl/vod-manager/pull/72) | Included in upstream v0.3.16 |
-| Episode list preloading | [#74](https://github.com/jstevenscl/vod-manager/pull/74) | Open / under review |
-| Metadata identity matching | [#77](https://github.com/jstevenscl/vod-manager/pull/77) | ✅🔄 Open / under review |
-| TMDB review candidates narrowed to exact title and year | [#78](https://github.com/jstevenscl/vod-manager/pull/78) | ✅🔄 Open / under review |
-| Bulk AI only auto-applies picks whose year fits ours | [#79](https://github.com/jstevenscl/vod-manager/pull/79) | ✅🔄 Open / under review (does not need any other open PR) |
+| Episode list preloading | [#74](https://github.com/jstevenscl/vod-manager/pull/74) | Included in upstream v0.3.17 |
+| Metadata identity matching | [#77](https://github.com/jstevenscl/vod-manager/pull/77) | ✅🔼 Included in upstream v0.3.17 |
+| TMDB review candidates narrowed to exact title and year | [#78](https://github.com/jstevenscl/vod-manager/pull/78) | ✅🔼 Included in upstream v0.3.17 |
+| Bulk AI only auto-applies picks whose year fits ours | [#79](https://github.com/jstevenscl/vod-manager/pull/79) | ✅🔼 Included in upstream v0.3.17 |
 | Episode air dates, release dates and the one-time fill job | [#83](https://github.com/jstevenscl/vod-manager/pull/83) | Included in upstream v0.3.20 |
-| Poster repair and Fix posters now button | — | ✅ Fork only; to be proposed after the open PRs merge (it shares files with #74, #75, #77 and #78) |
+| Poster repair and Fix posters now button | — | ✅ Fork only; not yet proposed (the PRs it waited on, #74, #75, #77 and #78, shipped in v0.3.17) |
 | More poster choices and the tidier poster picker | — | ✅ Fork only; built on this fork's Missing Artwork picker, which has to go upstream first |
+
+## 2026-12-03 (Upstream v0.3.21: fake TMDB ID guard and category title counts)
+
+- ✅🔼 Fake TMDB IDs (999999, 0, -1, or one ID shared by many unrelated titles)
+  no longer cause auto-merge or Duplicate Finder matches, and new imports drop
+  the placeholder ones. Merges that already happened are not undone.
+- ✅🔼 New **Suspect TMDB IDs** card under Metadata Review, with **Clear ID** and
+  **Clear all**. In this fork, clearing also records the decision for Library
+  files so a rescan does not restore the bad ID.
+- ✅🔼 Manage Categories shows how many titles each category holds, with an
+  **Empty only** filter and sorting by count.
 
 ## 2026-11-26 (Setup note for the TV app download server)
 
@@ -125,7 +136,7 @@ included.
 
 ## 2026-11-06 (Bulk AI checks the year)
 
-- ✅🔄 Upstream [PR #79](https://github.com/jstevenscl/vod-manager/pull/79), open. It stands alone and does not need any other open PR.
+- ✅🔼 Upstream [PR #79](https://github.com/jstevenscl/vod-manager/pull/79), included in upstream v0.3.17.
 - **Bulk AI fixes no longer apply a title from the wrong year.** Before, "Resolve with AI" on Needs Review, TMDB Lookup Failures and Missing Artwork trusted any pick the AI marked as high confidence. That is how "A Hard Place" (2025) got matched to a 2013 short film. Now a pick is applied only when its year is within one year of the year we already have (from the title or the provider's name). If the years don't agree, or more than 3 titles fit that year, the title stays in the list with a short reason, so you can pick from the poster choices. Titles with no known year work as before.
 
 ## 2026-11-06 (More poster choices)
