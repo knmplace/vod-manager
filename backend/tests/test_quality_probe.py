@@ -505,7 +505,7 @@ def test_unwanted_episode_source_approval_hides_only_that_feed(db, tmp_path, mon
     assert db.get_series(sid)["review_excluded"] == 0
 
 
-def test_language_mismatch_with_any_wanted_observation_stays_manual_review(db, tmp_path, monkeypatch):
+def test_language_mismatch_with_one_wanted_observation_is_proposed(db, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "CONFIG_FILE", tmp_path / "wanted-language-mixed.json")
     config.save_enabled_languages(["EN"])
     pid = db.upsert_provider("mixed-report-language", "", "", "", provider_type="library")
@@ -521,8 +521,9 @@ def test_language_mismatch_with_any_wanted_observation_stays_manual_review(db, t
     db.set_source_language_probe("movie", sid, ["DE", "EN"], "observed", "local_embedded_audio_tags", "high")
 
     row = next(result for result in db.list_language_mismatches()["results"] if result["source_id"] == sid)
-    assert row["safe_to_apply"] is False
+    assert row["safe_to_apply"] is True
     assert row["proposed_archive"] is False
+    assert row["proposed_language"] == "EN"
     with pytest.raises(ValueError, match="choose one of the observed languages"):
         db.decide_language_mismatch("movie", sid, "approved")
 
@@ -623,14 +624,14 @@ def test_unknown_language_provider_filter_is_applied_before_result_limit(db):
     assert filtered["provider_counts"] == {"provider-a": 1, "provider-b": 1}
 
 
-def test_unknown_language_bulk_approval_limit_is_600(db):
-    with pytest.raises(ValueError, match="1 and 600 sources"):
-        db.approve_language_probe_sources([{"kind": "movie", "source_id": index} for index in range(1, 602)], "EN")
+def test_unknown_language_bulk_approval_limit_is_3000(db):
+    with pytest.raises(ValueError, match="1 and 3000 sources"):
+        db.approve_language_probe_sources([{"kind": "movie", "source_id": index} for index in range(1, 3002)], "EN")
 
 
-def test_unknown_language_bulk_archive_limit_is_600(db):
-    with pytest.raises(ValueError, match="1 and 600 parent items"):
-        db.bulk_archive_language_probe_parents([{"kind": "movie", "item_id": index} for index in range(1, 602)])
+def test_unknown_language_bulk_archive_limit_is_3000(db):
+    with pytest.raises(ValueError, match="1 and 3000 parent items"):
+        db.bulk_archive_language_probe_parents([{"kind": "movie", "item_id": index} for index in range(1, 3002)])
 
 
 def test_unknown_language_confirmation_rejects_disabled_language(db, tmp_path, monkeypatch):

@@ -40,6 +40,20 @@ included.
 | Poster repair and Fix posters now button | — | ✅ Fork only; not yet proposed (the PRs it waited on, #74, #75, #77 and #78, shipped in v0.3.17) |
 | More poster choices and the tidier poster picker | — | ✅ Fork only; built on this fork's Missing Artwork picker, which has to go upstream first |
 
+## 2026-12-03 (Language review: Spanish and other wanted languages, larger batches)
+
+- ✅ A mismatch with only one wanted language among several audio tracks (for
+  example ES + TR) now proposes **Apply ES** and can be bulk approved. Before,
+  it always asked for manual review.
+- ✅ When two wanted languages are present (EN and ES), pick a language and use
+  **Apply to selected**. Rows that do not contain it are left alone and reported.
+- ✅ The row language list offers only wanted languages, so an unwanted track can
+  no longer be chosen by mistake and archive a title.
+- ✅ "Approve selected" now says how many rows it did not change.
+- ✅ Unknown Language Review confirms and archives up to 3,000 at a time (was
+  600) and loads up to 3,000 rows (was 1,000). The default stays 600.
+- ✅ Delete on that page now follows the batch size.
+
 ## 2026-12-03 (Upstream v0.3.21: fake TMDB ID guard and category title counts)
 
 - ✅🔼 Fake TMDB IDs (999999, 0, -1, or one ID shared by many unrelated titles)

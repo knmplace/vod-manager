@@ -8809,8 +8809,8 @@ def approve_language_probe_sources(sources: list[dict], language: str) -> dict:
     enabled = set(get_enabled_languages())
     if not confirmed_language or confirmed_language not in enabled:
         raise ValueError("confirmed language must be enabled for playback")
-    if not sources or len(sources) > 600:
-        raise ValueError("select between 1 and 600 sources")
+    if not sources or len(sources) > 3000:
+        raise ValueError("select between 1 and 3000 sources")
 
     grouped: dict[str, list[int]] = {"movie": [], "episode": []}
     seen: set[tuple[str, int]] = set()
@@ -9537,8 +9537,19 @@ def list_language_mismatches(limit: int = 1000) -> dict:
             item["observed_languages"] = observed
             usable_observed = {language for language in observed if language and language != "UNKNOWN"}
             item["proposed_archive"] = bool(usable_observed) and not any(languages_match(e, usable_observed) for e in [*enabled, "MULTI"])
-            item["safe_to_apply"] = item["proposed_archive"] or len(usable_observed) == 1
-            item["proposed_language"] = next(iter(usable_observed)) if len(usable_observed) == 1 and not item["proposed_archive"] else None
+            # KNM: 2026-12-03 - one wanted language among several tags is not ambiguous: propose it. Two or
+            # more wanted languages still need a person's choice.
+            item["wanted_languages"] = [e for e in [*enabled, "MULTI"] if languages_match(e, usable_observed)]
+            wanted_tags = sorted(tag for tag in usable_observed
+                                 if any(languages_match(e, [tag]) for e in item["wanted_languages"]))
+            proposed = None
+            if not item["proposed_archive"]:
+                if len(usable_observed) == 1:
+                    proposed = next(iter(usable_observed))
+                elif len({canonical_language(tag) for tag in wanted_tags}) == 1:
+                    proposed = wanted_tags[0]
+            item["safe_to_apply"] = item["proposed_archive"] or proposed is not None
+            item["proposed_language"] = proposed
             item["enabled_languages"] = enabled
             rows.append(item)
         return {"enabled_languages": enabled, "count": len(rows), "results": rows}
@@ -9546,7 +9557,7 @@ def list_language_mismatches(limit: int = 1000) -> dict:
         conn.close()
 
 
-def list_language_unknowns(limit: int = 1000, provider_name: str | None = None) -> dict:
+def list_language_unknowns(limit: int = 3000, provider_name: str | None = None) -> dict:
     """List probe results with no usable embedded language signal.
 
     Unknown results are intentionally separate from mismatches: they are not
@@ -16518,8 +16529,8 @@ def bulk_set_review_excluded(content_type: str, ids: list[int], excluded: bool) 
 
 def bulk_archive_language_probe_parents(items: list[dict]) -> dict:
     """Archive unique movie/series parents from Unknown Language Review atomically."""
-    if not items or len(items) > 600:
-        raise ValueError("select between 1 and 600 parent items")
+    if not items or len(items) > 3000:
+        raise ValueError("select between 1 and 3000 parent items")
     grouped: dict[str, set[int]] = {"movie": set(), "episode": set()}
     for item in items:
         kind = str(item.get("kind") or "")
