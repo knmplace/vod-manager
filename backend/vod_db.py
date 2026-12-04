@@ -9482,7 +9482,7 @@ def _language_probe_table(kind: str) -> tuple[str, str, str]:
     raise ValueError("unknown language probe kind")
 
 
-def list_language_mismatches(limit: int = 1000) -> dict:
+def list_language_mismatches(limit: int = 3000) -> dict:
     """Pending single-tag mismatches, excluding already archived parents.
 
     This is intentionally a review report, not an export query. A source is
@@ -9505,8 +9505,8 @@ def list_language_mismatches(limit: int = 1000) -> dict:
             WHERE p.is_active=1 AND m.review_excluded=0
               AND ms.language_probe_status='observed'
               AND ms.language_probe_decision IS NULL
-            ORDER BY ms.language_probed_at DESC LIMIT ?
-        """, (limit,)).fetchall()
+              AND COALESCE(ms.language_probe_languages, '') <> '["UNKNOWN"]'
+        """).fetchall()
         series_rows = conn.execute("""
             SELECT 'episode' AS kind, es.id AS source_id, s.id AS item_id,
                    s.name AS title, s.year, s.tmdb_id, es.container_extension,
@@ -9520,8 +9520,8 @@ def list_language_mismatches(limit: int = 1000) -> dict:
             WHERE p.is_active=1 AND s.review_excluded=0
               AND es.language_probe_status='observed'
               AND es.language_probe_decision IS NULL
-            ORDER BY es.language_probed_at DESC LIMIT ?
-        """, (limit,)).fetchall()
+              AND COALESCE(es.language_probe_languages, '') <> '["UNKNOWN"]'
+        """).fetchall()
         for row in (*movie_rows, *series_rows):
             item = dict(row)
             try:
@@ -9552,7 +9552,10 @@ def list_language_mismatches(limit: int = 1000) -> dict:
             item["proposed_language"] = proposed
             item["enabled_languages"] = enabled
             rows.append(item)
-        return {"enabled_languages": enabled, "count": len(rows), "results": rows}
+        # KNM: 2026-12-03 - cap AFTER filtering; limiting in SQL let newer unknown-only rows
+        # hide real mismatches (10 of 4,319 shown). count is the full pending total.
+        rows.sort(key=lambda item: item.get("language_probed_at") or "", reverse=True)
+        return {"enabled_languages": enabled, "count": len(rows), "results": rows[:limit]}
     finally:
         conn.close()
 

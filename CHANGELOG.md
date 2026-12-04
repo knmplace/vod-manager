@@ -41,6 +41,15 @@ included.
 | Poster repair and Fix posters now button | — | ✅ Fork only; not yet proposed (the PRs it waited on, #74, #75, #77 and #78, shipped in v0.3.17) |
 | More poster choices and the tidier poster picker | — | ✅ Fork only; built on this fork's Missing Artwork picker, which has to go upstream first |
 
+## 2026-12-03 (Language Mismatch Report shows the whole backlog)
+
+- ✅ The report showed only a handful of rows (10 of 4,319 on one catalog)
+  because newer unknown-language results used up its 1,000-row limit. It now
+  shows up to 3,000 pending mismatches, newest first, with the real total.
+- ✅ **Approve all proposed** only records languages. It no longer archives.
+- ✅ New **Archive all proposed** button applies the archive proposals, with its
+  own confirmation.
+
 ## 2026-12-03 (Language review: Spanish and other wanted languages, larger batches)
 
 - ✅🔄 Proposed upstream as [PR #84](https://github.com/jstevenscl/vod-manager/pull/84).

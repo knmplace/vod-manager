@@ -2546,8 +2546,11 @@ be selected in bulk (shift-click selects a range):
   source, and archives the movie or series **only if no other source has a wanted
   language**; if another feed is wanted, the title stays active.
 - **Keep as-is** — changes nothing and stops future checks of that source.
-- **Approve all proposed** — applies each row's proposed action in one go after a
-  single confirmation, and reports one summary. A language you already decided on a
+- **Approve all proposed** — records the proposed language on every loaded row
+  after a single confirmation, and reports one summary. It never archives.
+- **Archive all proposed** — a separate button that applies only the archive
+  proposals, with its own confirmation. Both act on all loaded rows (the newest
+  3,000 pending), ignoring filters. A language you already decided on a
   source is never overwritten by a later check.
 
 A language you confirm by hand is shown as "Language: XX (confirmed)" in the source
