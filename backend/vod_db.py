@@ -5067,13 +5067,23 @@ def purge_orphans() -> dict:
             # Episodes belonging to a series about to be deleted anyway don't need a
             # separate delete -- ON DELETE CASCADE handles them. Only ones inside an
             # otherwise-healthy series need to be purged individually.
+            # KNM: was `e.series_id NOT IN (NULL)` when no series was orphaned, which
+            # matches zero rows, so sourceless episodes were never deleted. 2026-12-08
             sourceless_episode_ids = [r["id"] for r in conn.execute("""
                 SELECT e.id FROM episodes e
                 LEFT JOIN episode_sources es ON es.episode_id = e.id
-                WHERE es.id IS NULL AND e.series_id NOT IN ({})
-            """.format(",".join("?" * len(orphaned_series_ids)) if orphaned_series_ids else "NULL"),
-                orphaned_series_ids,
-            ).fetchall()]
+                WHERE es.id IS NULL
+                  AND NOT EXISTS (
+                      SELECT 1 FROM series s
+                      WHERE s.id = e.series_id
+                        AND NOT EXISTS (SELECT 1 FROM series_sources ss WHERE ss.series_id=s.id)
+                        AND NOT EXISTS (
+                            SELECT 1 FROM episode_sources es2
+                            JOIN episodes e2 ON e2.id=es2.episode_id
+                            WHERE e2.series_id=s.id
+                        )
+                  )
+            """).fetchall()]
 
             for sid in orphaned_series_ids:
                 conn.execute("DELETE FROM series WHERE id=?", (sid,))
@@ -7575,7 +7585,7 @@ def list_movie_sources_for_ids(movie_ids: list[int]) -> dict[int, list[dict]]:
             SELECT ms.*, p.name AS provider_name FROM movie_sources ms
             JOIN providers p ON p.id = ms.provider_id
             WHERE ms.movie_id IN ({placeholders})
-            ORDER BY p.name
+            ORDER BY {_source_order_by("ms", "p")}, p.name
         """, movie_ids).fetchall()
         conn.close()
         grouped: dict[int, list[dict]] = {mid: [] for mid in movie_ids}
@@ -7796,11 +7806,12 @@ def set_movie_enrichment(movie_id: int, **fields) -> None:
 def list_movie_sources(movie_id: int) -> list[dict]:
     conn = _connect()
     try:
-        rows = conn.execute("""
+        # KNM: card source lists follow playback priority, not provider name. 2026-12-08
+        rows = conn.execute(f"""
             SELECT ms.*, p.name AS provider_name, p.is_active AS provider_is_active FROM movie_sources ms
             JOIN providers p ON p.id = ms.provider_id
             WHERE ms.movie_id = ?
-            ORDER BY p.is_active DESC, p.name
+            ORDER BY p.is_active DESC, {_source_order_by("ms", "p")}, p.name
         """, (movie_id,)).fetchall()
         conn.close()
         return [dict(r) for r in rows]
@@ -11072,7 +11083,7 @@ def list_episode_sources_for_episode_ids(episode_ids: list[int]) -> dict[int, li
             SELECT es.*, p.name AS provider_name FROM episode_sources es
             JOIN providers p ON p.id = es.provider_id
             WHERE es.episode_id IN ({placeholders})
-            ORDER BY p.name
+            ORDER BY {_source_order_by("es", "p")}, p.name
         """, episode_ids).fetchall()
         conn.close()
         grouped: dict[int, list[dict]] = {eid: [] for eid in episode_ids}
