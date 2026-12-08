@@ -32,14 +32,57 @@ included.
 | Confirmed language in source previews | [#76](https://github.com/jstevenscl/vod-manager/pull/76) | ✅🔼 Included in upstream v0.3.17 |
 | Smart-category reconciliation toggle | [#71](https://github.com/jstevenscl/vod-manager/pull/71) | Included in upstream v0.3.15 |
 | Configuration and reporting page navigation | [#72](https://github.com/jstevenscl/vod-manager/pull/72) | Included in upstream v0.3.16 |
-| Episode list preloading | [#74](https://github.com/jstevenscl/vod-manager/pull/74) | Included in upstream v0.3.17 |
+| Episode list preloading | [#74](https://github.com/jstevenscl/vod-manager/pull/74) | ✅🔼 Included in upstream v0.3.17 |
 | Metadata identity matching | [#77](https://github.com/jstevenscl/vod-manager/pull/77) | ✅🔼 Included in upstream v0.3.17 |
 | TMDB review candidates narrowed to exact title and year | [#78](https://github.com/jstevenscl/vod-manager/pull/78) | ✅🔼 Included in upstream v0.3.17 |
 | Bulk AI only auto-applies picks whose year fits ours | [#79](https://github.com/jstevenscl/vod-manager/pull/79) | ✅🔼 Included in upstream v0.3.17 |
 | Episode air dates, release dates and the one-time fill job | [#83](https://github.com/jstevenscl/vod-manager/pull/83) | Included in upstream v0.3.20 |
-| Language review: wanted-language proposals, bulk language apply, larger batches | [#84](https://github.com/jstevenscl/vod-manager/pull/84) | ✅🔄 Open / draft |
+| Language review: wanted-language proposals, bulk language apply, larger batches | [#84](https://github.com/jstevenscl/vod-manager/pull/84) | ✅🔼 Included in upstream v0.3.22 |
 | Poster repair and Fix posters now button | — | ✅ Fork only; not yet proposed (the PRs it waited on, #74, #75, #77 and #78, shipped in v0.3.17) |
 | More poster choices and the tidier poster picker | — | ✅ Fork only; built on this fork's Missing Artwork picker, which has to go upstream first |
+
+## 2026-12-08 (Upstream v0.3.22 guard, Orphan Checker fixes, source order)
+
+- ✅🔼 **Upstream v0.3.22: same title and year, different TMDB ID.** Manual year,
+  rename and artwork edits no longer merge two titles that carry different
+  confirmed TMDB IDs (they are different films). Year-less import items no longer
+  attach by name to a title whose confirmed TMDB ID differs from their own
+  (movies and series, Xtream and Plex). The rest of v0.3.22 (language review
+  PR #84, mismatch report limit, docs) was already in this build; the app
+  version is unchanged.
+  - Files touched: `backend/vod_db.py` (`_tmdb_ids_conflict`, `rename_item`,
+    `resolve_year_review`, `resolve_missing_artwork`, and the null-year match in
+    `bulk_import_movies`, `bulk_import_series`, `bulk_import_plex_movies`,
+    `bulk_import_plex_series`); new tests
+    `test_same_title_year_different_tmdb_not_merged.py` and
+    `test_import_conflicting_tmdb_and_mismatch_paging.py`.
+  - Before: 4 of the new tests failed (edits merged the two films; a year-less
+    import with another TMDB ID attached to the wrong title). After: all 9 pass.
+- ✅ **Orphan Checker now deletes sourceless episodes.** When no series was
+  orphaned, the delete skipped every episode that had no source, so the same
+  count kept coming back after a cleanup.
+  - Files touched: `backend/vod_db.py` (`purge_orphans`); new test
+    `test_orphan_purge_sourceless_episodes.py`.
+  - Before: test failed (`assert 0 == 2`); on the live catalog the old selection
+    returned 0 of 51 sourceless episodes. After: tests pass; the new selection
+    returns 51 of 51 (read-only check, nothing deleted).
+- ✅ **Orphan Checker refreshes after a cleanup and says what it deleted.** The
+  count on screen stayed at the old number; it now rescans automatically and
+  shows "Deleted N series, M movies, K episodes."
+  - Files touched: `frontend/src/pages/VodManager.tsx` (`purgeOrphans` mutation,
+    Orphan Checker card).
+  - Before: the old count stayed on screen and no result was shown. After: the
+    scan is refetched on success and the result line is shown. `tsc --noEmit`
+    and `npm run build` pass.
+- ✅ **Movie and episode cards list sources in playback order.** They were sorted
+  by provider name. They now follow the same order playback uses (your stream
+  priority setting; a higher provider priority number comes first), with
+  inactive providers last on a single movie.
+  - Files touched: `backend/vod_db.py` (`list_movie_sources_for_ids`,
+    `list_movie_sources`, `list_episode_sources_for_episode_ids`); new test
+    `test_source_list_playback_order.py`.
+  - Before: all 6 new tests failed (sources came back Aaa, Bbb, Ccc by name).
+    After: all pass, in the provider, provider-then-quality and quality modes.
 
 ## 2026-12-03 (Language Mismatch Report shows the whole backlog)
 
@@ -52,7 +95,7 @@ included.
 
 ## 2026-12-03 (Language review: Spanish and other wanted languages, larger batches)
 
-- ✅🔄 Proposed upstream as [PR #84](https://github.com/jstevenscl/vod-manager/pull/84).
+- ✅🔼 Proposed upstream as [PR #84](https://github.com/jstevenscl/vod-manager/pull/84); included in upstream v0.3.22.
 - ✅ A mismatch with only one wanted language among several audio tracks (for
   example ES + TR) now proposes **Apply ES** and can be bulk approved. Before,
   it always asked for manual review.
