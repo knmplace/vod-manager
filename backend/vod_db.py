@@ -12025,7 +12025,7 @@ def bulk_import_movies(provider_id: int, items: list[dict], _retry_depth: int = 
                             elif year is None:
                                 all_candidates = movies_by_name.get(match_key, [])
                                 candidates = [c for c in all_candidates if _movie_language_ok(c["id"], item_lang)]
-                                if len(candidates) == 1 and candidates[0]["tmdb_id"]:
+                                if len(candidates) == 1 and candidates[0]["tmdb_id"] and not _tmdb_ids_conflict(candidates[0]["tmdb_id"], item.get("tmdb_id")):
                                     movie_id = candidates[0]["id"]
                                     did_match = True
                                     if should_archive and not candidates[0]["review_excluded"] and not candidates[0]["review_excluded_manual"]:
@@ -12446,7 +12446,7 @@ def bulk_import_series(provider_id: int, items: list[dict], _retry_depth: int = 
                             elif year is None:
                                 all_candidates = series_by_name.get(match_key, [])
                                 candidates = [c for c in all_candidates if _series_language_ok(c["id"], item_lang)]
-                                if len(candidates) == 1 and candidates[0]["tmdb_id"]:
+                                if len(candidates) == 1 and candidates[0]["tmdb_id"] and not _tmdb_ids_conflict(candidates[0]["tmdb_id"], item.get("tmdb_id")):
                                     series_id = candidates[0]["id"]
                                     did_match = True
                                     cat_update_needed = source_changed
@@ -12852,7 +12852,7 @@ def bulk_import_plex_movies(provider_id: int, items: list[dict]) -> dict:
                                 # correct: a real title deserves its own row
                                 # until something actually corroborates the
                                 # match.
-                                if len(candidates) == 1 and candidates[0]["tmdb_id"]:
+                                if len(candidates) == 1 and candidates[0]["tmdb_id"] and not _tmdb_ids_conflict(candidates[0]["tmdb_id"], item.get("tmdb_id")):
                                     movie_id = candidates[0]["id"]
                                     did_match = True
                                     detail_changed = _apply_plex_detail(conn, "movies", movie_id, detail, item, now)
@@ -13042,9 +13042,9 @@ def bulk_import_plex_series(provider_id: int, items: list[dict]) -> dict:
                                 # disambiguation at all, unlike every other null-year
                                 # match path in this codebase.
                                 candidates = conn.execute(
-                                    "SELECT id, review_excluded, review_excluded_manual FROM series WHERE name=?", (name,)
+                                    "SELECT id, tmdb_id, review_excluded, review_excluded_manual FROM series WHERE name=?", (name,)
                                 ).fetchall()
-                                if len(candidates) == 1:
+                                if len(candidates) == 1 and not _tmdb_ids_conflict(candidates[0]["tmdb_id"], item.get("tmdb_id")):
                                     series_id = candidates[0]["id"]
                                     detail_changed = _apply_plex_detail(conn, "series", series_id, detail, item, now)
                                     did_match = True
@@ -15063,9 +15063,16 @@ def resolve_year_review(content_type: str, item_id: int, year: int, tmdb_id: str
                 conn.close()
                 raise ValueError(f"{content_type} {item_id} not found")
 
+            my_tmdb = tmdb_id or row["tmdb_id"]
             existing = conn.execute(
-                f"SELECT id FROM {table} WHERE name=? AND year=? AND id != ?", (row["name"], year, item_id),
+                f"SELECT id, tmdb_id FROM {table} WHERE name=? AND year=? AND id != ? "
+                f"ORDER BY (tmdb_id IS NOT NULL AND tmdb_id != ?) ASC, id ASC",
+                (row["name"], year, item_id, my_tmdb or ""),
             ).fetchone()
+            # KNM: port of upstream v0.3.22 same-title/different-TMDB guard 2026-12-08
+            # Different confirmed tmdb_ids = different films sharing title+year.
+            if existing and _tmdb_ids_conflict(my_tmdb, existing["tmdb_id"]):
+                existing = None
             conn.close()
 
             if existing:
@@ -16914,8 +16921,13 @@ def resolve_missing_artwork(
             existing = None
             if (final_name, final_year) != (row["name"], row["year"]):
                 existing = conn.execute(
-                    f"SELECT id FROM {table} WHERE name=? AND year IS ? AND id != ?", (final_name, final_year, item_id),
+                    f"SELECT id, tmdb_id FROM {table} WHERE name=? AND year IS ? AND id != ? "
+                    f"ORDER BY (tmdb_id IS NOT NULL AND tmdb_id != ?) ASC, id ASC",
+                    (final_name, final_year, item_id, (tmdb_id or row["tmdb_id"]) or ""),
                 ).fetchone()
+                # KNM: port of upstream v0.3.22 same-title/different-TMDB guard 2026-12-08
+                if existing and _tmdb_ids_conflict(tmdb_id or row["tmdb_id"], existing["tmdb_id"]):
+                    existing = None
 
             if existing:
                 # Give the surviving row the poster/tmdb_id before folding this one
@@ -17272,6 +17284,11 @@ def series_has_placeholder_episodes(series_id: int) -> bool:
         conn.close()
 
 
+def _tmdb_ids_conflict(a, b) -> bool:
+    """True when both ids are set and differ -- i.e. provably different titles."""
+    return bool(a) and bool(b) and str(a) != str(b)
+
+
 def rename_item(content_type: str, item_id: int, name: str, year: int | None) -> dict:
     """Manually corrects a movie/series' own name/year -- the general
     escape hatch for whatever a provider's own catalog data got wrong (most
@@ -17295,8 +17312,13 @@ def rename_item(content_type: str, item_id: int, name: str, year: int | None) ->
             existing = None
             if (name, year) != (row["name"], row["year"]):
                 existing = conn.execute(
-                    f"SELECT id FROM {table} WHERE name=? AND year IS ? AND id != ?", (name, year, item_id),
+                    f"SELECT id, tmdb_id FROM {table} WHERE name=? AND year IS ? AND id != ? "
+                    f"ORDER BY (tmdb_id IS NOT NULL AND tmdb_id != ?) ASC, id ASC",
+                    (name, year, item_id, row["tmdb_id"] or ""),
                 ).fetchone()
+                # KNM: port of upstream v0.3.22 same-title/different-TMDB guard 2026-12-08
+                if existing and _tmdb_ids_conflict(row["tmdb_id"], existing["tmdb_id"]):
+                    existing = None
             conn.close()
 
             if existing:
