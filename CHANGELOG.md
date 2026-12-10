@@ -38,6 +38,7 @@ included.
 | Bulk AI only auto-applies picks whose year fits ours | [#79](https://github.com/jstevenscl/vod-manager/pull/79) | ✅🔼 Included in upstream v0.3.17 |
 | Episode air dates, release dates and the one-time fill job | [#83](https://github.com/jstevenscl/vod-manager/pull/83) | Included in upstream v0.3.20 |
 | Language review: wanted-language proposals, bulk language apply, larger batches | [#84](https://github.com/jstevenscl/vod-manager/pull/84) | ✅🔼 Included in upstream v0.3.22 |
+| Orphan Checker purge and refresh; card sources in playback order | [#85](https://github.com/jstevenscl/vod-manager/pull/85) | 🔄 Open, awaiting review |
 | Poster repair and Fix posters now button | — | ✅ Fork only; not yet proposed (the PRs it waited on, #74, #75, #77 and #78, shipped in v0.3.17) |
 | More poster choices and the tidier poster picker | — | ✅ Fork only; built on this fork's Missing Artwork picker, which has to go upstream first |
 
@@ -53,6 +54,17 @@ included.
     collision sweeps), `backend/vod_importer.py` (TMDB progress phases),
     `frontend/src/App.tsx`, `frontend/src/pages/VodManager.tsx`; new test
     `test_merge_sweep_index_progress.py`.
+- Fork only, not proposed upstream: upstream (v0.3.22) has no same-year title
+  lookup and no bulk TMDB job, so it does not have this slowdown.
+- Deployed and started cleanly on 2026-12-10. The faster merge and the new
+  status text have not yet been seen on a live large import.
+- Known open items:
+  - The scheduled catch-up job gets the faster merge but shows no merge counter.
+  - Episode saves can be skipped with "database is locked" while the show is
+    still marked as fetched, leaving it without those episodes (seen on one
+    show; the same save code is in upstream). Not fixed yet.
+  - Imports that finish while a long enrichment is running do not get their own
+    enrichment pass.
 
 ## 2026-12-08 (Upstream v0.3.22 guard, Orphan Checker fixes, source order)
 
