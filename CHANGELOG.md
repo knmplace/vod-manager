@@ -42,6 +42,21 @@ included.
 | Poster repair and Fix posters now button | — | ✅ Fork only; not yet proposed (the PRs it waited on, #74, #75, #77 and #78, shipped in v0.3.17) |
 | More poster choices and the tidier poster picker | — | ✅ Fork only; built on this fork's Missing Artwork picker, which has to go upstream first |
 
+## 2026-12-10 (Episodes no longer lost when the database is busy)
+
+- ✅ Saving a show's episodes now waits for other writes to finish. Before, it
+  failed at once with "database is locked", skipped the episodes and still
+  marked the show as fetched.
+- ✅ If the database stays busy, the show is left to be fetched again.
+- ✅ A failed batch write no longer stalls the enrichment job.
+- ✅ Saving movie details waits for other writes the same way.
+- Shows already left without episodes by this are not repaired automatically.
+- Not yet proposed upstream; the same save code is there.
+  - Files touched: `backend/vod_db.py` (`enrich_series_episodes_batch`,
+    `apply_movie_enrichment_batch`),
+    `backend/vod_importer.py` (`_enrich_one_series_source`,
+    `_run_global_writer`); new test `test_episode_save_lock.py`.
+
 ## 2026-12-10 (Adding a provider: much faster duplicate merge, visible progress)
 
 - ✅ After a large import, the duplicate merge no longer rescans every title of
@@ -60,9 +75,6 @@ included.
   status text have not yet been seen on a live large import.
 - Known open items:
   - The scheduled catch-up job gets the faster merge but shows no merge counter.
-  - Episode saves can be skipped with "database is locked" while the show is
-    still marked as fetched, leaving it without those episodes (seen on one
-    show; the same save code is in upstream). Not fixed yet.
   - Imports that finish while a long enrichment is running do not get their own
     enrichment pass.
 
