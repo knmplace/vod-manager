@@ -134,7 +134,7 @@ def test_tmdb_series_pass_reuses_one_lookup_for_shared_tmdb_id(db, monkeypatch):
 
     monkeypatch.setattr(tmdb_sync, "get_tv_full_details", fake_tmdb)
     monkeypatch.setattr(vod_importer.vod_db, "get_active_rules_for_field", lambda *_: [])
-    monkeypatch.setattr(vod_importer.vod_db, "auto_merge_series_by_tmdb_batch", lambda _: None)
+    monkeypatch.setattr(vod_importer.vod_db, "auto_merge_series_by_tmdb_batch", lambda *_, **__: None)
     asyncio.run(vod_importer.bulk_enrich_tmdb_series_metadata(concurrency=8))
 
     assert calls == ["shared-id"]

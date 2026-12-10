@@ -13,6 +13,7 @@ resolving back to the same real provider source.
 """
 
 from contextlib import contextmanager
+import contextvars
 import datetime
 import hashlib
 import json
@@ -13733,6 +13734,49 @@ def clear_suspect_tmdb_ids(content_type: str, tmdb_ids: list[str]) -> dict:
     return {"cleared": cleared}
 
 
+# KNM: 2026-12-10 -- the post-import duplicate sweep used to load and normalize
+# every row of the same year for EVERY changed card (~54 ms each, hours for one
+# new provider). One title/year index per sweep gives the same candidates. Safe
+# because merging never renames a surviving card or changes its year; deleted
+# rows are filtered out when the candidates are re-read.
+class _NameYearIndex:
+    def __init__(self, table: str):
+        self.table = table
+        self._ids: dict[tuple[int, str], list[int]] | None = None
+
+    def rows(self, conn: sqlite3.Connection, year: int, name: str, exclude_id: int) -> list[dict]:
+        if self._ids is None:
+            self._ids = {}
+            for row in conn.execute(f"SELECT id, name, year FROM {self.table} WHERE year IS NOT NULL"):
+                self._ids.setdefault((row["year"], _dedup_name_key(row["name"])), []).append(row["id"])
+        ids = [i for i in self._ids.get((year, _dedup_name_key(name)), []) if i != exclude_id]
+        if not ids:
+            return []
+        return [dict(row) for row in conn.execute(
+            f"SELECT id, name, year, tmdb_id FROM {self.table} WHERE id IN ({','.join('?' * len(ids))})", ids,
+        ).fetchall()]
+
+
+# Set by the batch sweeps; None (single-card calls) keeps the direct query.
+_SWEEP_INDEX: contextvars.ContextVar[_NameYearIndex | None] = contextvars.ContextVar("sweep_index", default=None)
+
+
+def _same_year_name_rows(
+    conn: sqlite3.Connection, table: str, year: int, name: str, exclude_id: int,
+) -> list[dict]:
+    """Rows of the same year whose normalized title matches ``name``."""
+    index = _SWEEP_INDEX.get()
+    if index is not None and index.table == table:
+        return index.rows(conn, year, name, exclude_id)
+    key = _dedup_name_key(name)
+    return [
+        dict(row) for row in conn.execute(
+            f"SELECT id, name, year, tmdb_id FROM {table} WHERE year=? AND id!=?", (year, exclude_id),
+        ).fetchall()
+        if _dedup_name_key(row["name"]) == key
+    ]
+
+
 def auto_merge_movie_by_tmdb(movie_id: int) -> list[dict]:
     """Called right after enrichment confirms/refreshes `movie_id`'s tmdb_id
     (see vod_importer.enrich_movie) -- every OTHER movie row sharing that
@@ -13791,13 +13835,9 @@ def auto_merge_movie_by_tmdb(movie_id: int) -> list[dict]:
         # competing TMDB ID exists for this same normalized title/year, otherwise
         # a same-name remake would make the automatic choice ambiguous.
         if movie.get("year") is not None:
-            same_year_rows = [
-                dict(row) for row in conn.execute(
-                    "SELECT id, name, year, tmdb_id FROM movies WHERE year=? AND id!=?",
-                    (movie["year"], movie_id),
-                ).fetchall()
-                if _dedup_name_key(row["name"]) == _dedup_name_key(movie.get("name") or "")
-            ]
+            same_year_rows = _same_year_name_rows(
+                conn, "movies", movie["year"], movie.get("name") or "", movie_id,
+            )
             same_name_tmdb_ids = {
                 str(row["tmdb_id"]) for row in same_year_rows if row.get("tmdb_id")
             }
@@ -14165,13 +14205,9 @@ def auto_merge_series_by_tmdb(series_id: int) -> list[dict]:
             ).fetchall()
         ]
         if series.get("year") is not None:
-            same_year_rows = [
-                dict(row) for row in conn.execute(
-                    "SELECT id, name, year, tmdb_id FROM series WHERE year=? AND id!=?",
-                    (series["year"], series_id),
-                ).fetchall()
-                if _dedup_name_key(row["name"]) == _dedup_name_key(series.get("name") or "")
-            ]
+            same_year_rows = _same_year_name_rows(
+                conn, "series", series["year"], series.get("name") or "", series_id,
+            )
             same_name_tmdb_ids = {
                 str(row["tmdb_id"]) for row in same_year_rows if row.get("tmdb_id")
             }
@@ -14293,7 +14329,7 @@ def auto_merge_series_by_tmdb(series_id: int) -> list[dict]:
         conn.close()
 
 
-def auto_merge_movies_by_tmdb_batch(movie_ids, should_stop=None) -> list[dict]:
+def auto_merge_movies_by_tmdb_batch(movie_ids, should_stop=None, on_progress=None) -> list[dict]:
     """Bulk-enrich's end-of-run merge sweep (see vod_importer.bulk_enrich_all)
     used to fan out one asyncio.to_thread(auto_merge_movie_by_tmdb, id) task
     per affected id via asyncio.gather -- against a full-catalog run that's
@@ -14306,23 +14342,43 @@ def auto_merge_movies_by_tmdb_batch(movie_ids, should_stop=None) -> list[dict]:
     sequentially in one thread does the identical merges in the identical
     order with none of that overhead."""
     events = []
-    for movie_id in movie_ids:
-        # KNM: 2026-10-13 -- should_stop lets a bulk-enrich cancel end the sweep.
-        if should_stop and should_stop():
-            break
-        events.extend(auto_merge_movie_by_tmdb(movie_id) or [])
+    movie_ids = list(movie_ids)
+    total = len(movie_ids)
+    token = _SWEEP_INDEX.set(_NameYearIndex("movies"))
+    try:
+        for done, movie_id in enumerate(movie_ids):
+            if on_progress:
+                on_progress(done, total)
+            # KNM: 2026-10-13 -- should_stop lets a bulk-enrich cancel end the sweep.
+            if should_stop and should_stop():
+                break
+            events.extend(auto_merge_movie_by_tmdb(movie_id) or [])
+    finally:
+        _SWEEP_INDEX.reset(token)
+    if on_progress:
+        on_progress(total, total)
     return events
 
 
-def auto_merge_series_by_tmdb_batch(series_ids, should_stop=None) -> list[dict]:
+def auto_merge_series_by_tmdb_batch(series_ids, should_stop=None, on_progress=None) -> list[dict]:
     """Series counterpart to auto_merge_movies_by_tmdb_batch -- same
     single-thread-sequential fix for the same per-id asyncio.gather fan-out
     problem, see that function's docstring."""
     events = []
-    for series_id in series_ids:
-        if should_stop and should_stop():
-            break
-        events.extend(auto_merge_series_by_tmdb(series_id) or [])
+    series_ids = list(series_ids)
+    total = len(series_ids)
+    token = _SWEEP_INDEX.set(_NameYearIndex("series"))
+    try:
+        for done, series_id in enumerate(series_ids):
+            if on_progress:
+                on_progress(done, total)
+            if should_stop and should_stop():
+                break
+            events.extend(auto_merge_series_by_tmdb(series_id) or [])
+    finally:
+        _SWEEP_INDEX.reset(token)
+    if on_progress:
+        on_progress(total, total)
     return events
 
 
@@ -14330,13 +14386,7 @@ def _same_name_year_tmdb_holder(conn: sqlite3.Connection, table: str, row: dict)
     """Find the sole TMDB-backed card matching a scoped missing-ID row."""
     if row.get("year") is None or row.get("tmdb_id"):
         return None
-    matches = [
-        dict(candidate) for candidate in conn.execute(
-            f"SELECT id, name, year, tmdb_id FROM {table} WHERE year=? AND id!=?",
-            (row["year"], row["id"]),
-        ).fetchall()
-        if _dedup_name_key(candidate["name"]) == _dedup_name_key(row.get("name") or "")
-    ]
+    matches = _same_year_name_rows(conn, table, row["year"], row.get("name") or "", row["id"])
     tmdb_ids = {str(candidate["tmdb_id"]) for candidate in matches if candidate.get("tmdb_id")}
     if len(tmdb_ids) != 1:
         return None
@@ -14344,7 +14394,9 @@ def _same_name_year_tmdb_holder(conn: sqlite3.Connection, table: str, row: dict)
     return int(holder["id"])
 
 
-def auto_merge_movie_tmdb_collisions(movie_ids: set[int] | list[int] | None = None) -> list[dict]:
+def auto_merge_movie_tmdb_collisions(
+    movie_ids: set[int] | list[int] | None = None, on_progress=None,
+) -> list[dict]:
     """Merge every *current* movie TMDB-ID collision safely.
 
     Supplying IDs limits automatic reconciliation to the changed/new frontier.
@@ -14375,21 +14427,28 @@ def auto_merge_movie_tmdb_collisions(movie_ids: set[int] | list[int] | None = No
                 f"SELECT id, name, year, tmdb_id FROM movies WHERE id IN ({','.join('?' * len(ids))}) ORDER BY id",
                 ids,
             ).fetchall()
-        merge_ids = [row["id"] for row in rows if row["tmdb_id"] and str(row["tmdb_id"]).strip()]
-        if movie_ids is not None:
-            merge_ids.extend(
-                holder_id for row in rows
-                if not row["tmdb_id"]
-                for holder_id in [_same_name_year_tmdb_holder(conn, "movies", dict(row))]
-                if holder_id is not None
-            )
+        token = _SWEEP_INDEX.set(_NameYearIndex("movies"))
+        try:
+            merge_ids = [row["id"] for row in rows if row["tmdb_id"] and str(row["tmdb_id"]).strip()]
+            if movie_ids is not None:
+                merge_ids.extend(
+                    holder_id for row in rows
+                    if not row["tmdb_id"]
+                    for holder_id in [_same_name_year_tmdb_holder(conn, "movies", dict(row))]
+                    if holder_id is not None
+                )
+        finally:
+            _SWEEP_INDEX.reset(token)
         conn.close()
-        return auto_merge_movies_by_tmdb_batch(dict.fromkeys(merge_ids))
+        extra = {"on_progress": on_progress} if on_progress else {}
+        return auto_merge_movies_by_tmdb_batch(dict.fromkeys(merge_ids), **extra)
     finally:
         conn.close()
 
 
-def auto_merge_series_tmdb_collisions(series_ids: set[int] | list[int] | None = None) -> list[dict]:
+def auto_merge_series_tmdb_collisions(
+    series_ids: set[int] | list[int] | None = None, on_progress=None,
+) -> list[dict]:
     """Merge every *current* series TMDB-ID collision safely.
 
     Supplying IDs limits automatic reconciliation to the changed/new frontier.
@@ -14438,16 +14497,21 @@ def auto_merge_series_tmdb_collisions(series_ids: set[int] | list[int] | None = 
                       AND (tmdb_id IS NULL OR TRIM(tmdb_id)='')""",
                 ids,
             ).fetchall()
-        merge_ids = [row["id"] for row in rows if row["tmdb_id"] and str(row["tmdb_id"]).strip()]
-        if series_ids is not None:
-            merge_ids.extend(
-                holder_id for row in rows
-                if not row["tmdb_id"]
-                for holder_id in [_same_name_year_tmdb_holder(conn, "series", dict(row))]
-                if holder_id is not None
-            )
+        token = _SWEEP_INDEX.set(_NameYearIndex("series"))
+        try:
+            merge_ids = [row["id"] for row in rows if row["tmdb_id"] and str(row["tmdb_id"]).strip()]
+            if series_ids is not None:
+                merge_ids.extend(
+                    holder_id for row in rows
+                    if not row["tmdb_id"]
+                    for holder_id in [_same_name_year_tmdb_holder(conn, "series", dict(row))]
+                    if holder_id is not None
+                )
+        finally:
+            _SWEEP_INDEX.reset(token)
         conn.close()
-        return auto_merge_series_by_tmdb_batch(dict.fromkeys(merge_ids))
+        extra = {"on_progress": on_progress} if on_progress else {}
+        return auto_merge_series_by_tmdb_batch(dict.fromkeys(merge_ids), **extra)
     finally:
         conn.close()
 

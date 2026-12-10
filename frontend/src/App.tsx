@@ -92,7 +92,7 @@ interface RuntimeStatus {
   import: { running: boolean; queued?: boolean; queue_position?: number | null; provider_name: string | null; error: string | null }
   enrichment: { running: boolean; movies_done: number; movies_total: number; series_done: number; series_total: number }
   episode_discovery?: EpisodeDiscoveryStatus
-  tmdb: { running: boolean; done: number; total: number }
+  tmdb: { running: boolean; done: number; total: number; phase?: string }
   bulk_ai: { running: boolean; done: number; total: number; jobs: number }
   catalog_workflow: {
     state: 'idle' | 'queued' | 'running' | 'ready' | 'failed'
@@ -115,6 +115,16 @@ interface RuntimeStatus {
   process_cpu_percent: number | null
   failed_imports?: { provider_id: number; provider_name: string; error: string | null }[]
 }
+// KNM: 2026-12-10 -- name the stage so a long duplicate merge doesn't read as a stuck lookup.
+const TMDB_PHASE_LABELS: Record<string, string> = {
+  lookup: 'TMDB lookups',
+  saving: 'Saving TMDB details',
+  merging: 'Merging duplicate movies',
+  checking: 'Checking movies for duplicates',
+  merging_series: 'Merging duplicate TV shows',
+  checking_series: 'Checking TV shows for duplicates',
+}
+const tmdbPhaseLabel = (phase?: string) => TMDB_PHASE_LABELS[phase ?? 'lookup'] ?? 'TMDB'
 const NAV_GROUPS: NavGroup[] = [
   { label: 'VOD Library', items: [
     { label: 'Movies', icon: <Film size={15} />, tab: 'movies' },
@@ -274,7 +284,7 @@ export default function App() {
     ? reviewSummary.invalid_tmdb.movies + reviewSummary.invalid_tmdb.series
     : 0
   const activeWorkflowDetail = runtimeStatusQuery.data?.tmdb.running
-    ? `TMDB identities ${runtimeStatusQuery.data.tmdb.done}/${runtimeStatusQuery.data.tmdb.total}`
+    ? `${tmdbPhaseLabel(runtimeStatusQuery.data.tmdb.phase)} ${runtimeStatusQuery.data.tmdb.done}/${runtimeStatusQuery.data.tmdb.total}`
     : enrichProgress?.running
       ? `Details: ${enrichProgress.movies_done}/${enrichProgress.movies_total} movies · ${enrichProgress.series_done}/${enrichProgress.series_total} series`
       : workflow?.phase ?? 'Working on catalog…'
@@ -415,7 +425,7 @@ export default function App() {
             ) : runtimeStatusQuery.data?.bulk_ai.running ? (
               <p className="mt-1">AI review: {runtimeStatusQuery.data.bulk_ai.done}/{runtimeStatusQuery.data.bulk_ai.total}</p>
             ) : runtimeStatusQuery.data?.tmdb.running ? (
-              <p className="mt-1">TMDB: {runtimeStatusQuery.data.tmdb.done}/{runtimeStatusQuery.data.tmdb.total}</p>
+              <p className="mt-1">{tmdbPhaseLabel(runtimeStatusQuery.data.tmdb.phase)}: {runtimeStatusQuery.data.tmdb.done}/{runtimeStatusQuery.data.tmdb.total}</p>
             ) : enrichProgress?.running ? (
               <p className="mt-1">Enriching: {enrichProgress.movies_done}/{enrichProgress.movies_total} movies · {enrichProgress.series_done}/{enrichProgress.series_total} series</p>
             ) : catalogFailed ? (

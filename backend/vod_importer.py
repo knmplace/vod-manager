@@ -2116,7 +2116,7 @@ async def enrich_series_source_only(
 
 _TMDB_ENRICH_PROGRESS: dict = {
     "running": False, "total": 0, "done": 0, "errors": 0,
-    "started_at": None, "finished_at": None,
+    "started_at": None, "finished_at": None, "phase": "lookup",
 }
 _POST_IMPORT_ENRICH_TASK: asyncio.Task | None = None
 _BACKGROUND_TMDB_TASK: asyncio.Task | None = None
@@ -2135,6 +2135,20 @@ def get_tmdb_enrich_progress() -> dict:
     return dict(_TMDB_ENRICH_PROGRESS)
 
 
+# KNM: 2026-12-10 -- the duplicate merge after the lookups can far outlast them;
+# without its own counter the status sat at "15000/15000" and looked hung.
+def _merge_progress(phase: str):
+    def report(done: int, total: int) -> None:
+        _TMDB_ENRICH_PROGRESS.update({
+            "running": True, "phase": phase, "done": done, "total": total, "finished_at": None,
+        })
+    return report
+
+
+def _end_tmdb_progress() -> None:
+    _TMDB_ENRICH_PROGRESS.update({"running": False, "finished_at": time.time()})
+
+
 async def bulk_enrich_tmdb_movies(
     concurrency: int = 8, limit: int | None = None, item_ids: set[int] | None = None,
 ) -> list[dict]:
@@ -2150,7 +2164,7 @@ async def bulk_enrich_tmdb_movies(
     ids = await _to_thread(vod_db.list_movie_ids_pending_tmdb_enrichment, limit, item_ids)
     _TMDB_ENRICH_PROGRESS.update({
         "running": True, "total": len(ids), "done": 0, "errors": 0,
-        "started_at": time.time(), "finished_at": None,
+        "started_at": time.time(), "finished_at": None, "phase": "lookup",
     })
     pending: list[dict] = []
     succeeded: list[int] = []
@@ -2180,23 +2194,26 @@ async def bulk_enrich_tmdb_movies(
 
     try:
         await asyncio.gather(*(worker() for _ in range(min(max(1, concurrency), len(ids) or 1))))
+        _TMDB_ENRICH_PROGRESS["phase"] = "saving"
         for offset in range(0, len(pending), _MOVIE_BATCH_CHUNK_SIZE):
             await _to_thread(vod_db.apply_movie_enrichment_batch, pending[offset:offset + _MOVIE_BATCH_CHUNK_SIZE])
         merge_events = []
         if succeeded:
-            merge_events.extend(await _to_thread(vod_db.auto_merge_movies_by_tmdb_batch, succeeded) or [])
+            merge_events.extend(await _to_thread(
+                vod_db.auto_merge_movies_by_tmdb_batch, succeeded, on_progress=_merge_progress("merging"),
+            ) or [])
         # A card can arrive with an already-valid TMDB ID and therefore skip
         # this detail queue entirely. Reconcile only this phase's delta so it
         # does not scan the full collision set on every refresh.
         collision_ids = item_ids if item_ids is not None else set(ids)
         if collision_ids:
             merge_events.extend(await _run_scoped_collision_sweep(
-                vod_db.auto_merge_movie_tmdb_collisions, set(collision_ids),
+                functools.partial(vod_db.auto_merge_movie_tmdb_collisions, on_progress=_merge_progress("checking")),
+                set(collision_ids),
             ))
         return merge_events
     finally:
-        _TMDB_ENRICH_PROGRESS["running"] = False
-        _TMDB_ENRICH_PROGRESS["finished_at"] = time.time()
+        _end_tmdb_progress()
 
 
 async def bulk_enrich_tmdb_series_metadata(
@@ -2259,20 +2276,27 @@ async def bulk_enrich_tmdb_series_metadata(
     await asyncio.gather(*(worker() for _ in range(min(max(1, concurrency), len(series_by_tmdb_id) or 1))))
     for offset in range(0, len(resolved), _MOVIE_BATCH_CHUNK_SIZE):
         await _to_thread(vod_db.apply_series_tmdb_metadata_batch, resolved[offset:offset + _MOVIE_BATCH_CHUNK_SIZE])
-    merge_events = []
-    if merged_ids:
-        # Same TMDB id remains insufficient to merge different-language cards.
-        merge_events.extend(await _to_thread(vod_db.auto_merge_series_by_tmdb_batch, merged_ids) or [])
-    # The item list above is deliberately restricted to cards pending TMDB
-    # metadata.  Finish with a cheap DB-derived collision sweep so a card
-    # created while a coalesced import/enrichment run was already active
-    # cannot be stranded merely because it was absent from that item list.
-    pending_series_ids = {item["id"] for item in pending_series}
-    collision_ids = item_ids if item_ids is not None else pending_series_ids
-    if collision_ids:
-        merge_events.extend(await _run_scoped_collision_sweep(
-            vod_db.auto_merge_series_tmdb_collisions, set(collision_ids),
-        ))
+    try:
+        merge_events = []
+        if merged_ids:
+            # Same TMDB id remains insufficient to merge different-language cards.
+            merge_events.extend(await _to_thread(
+                vod_db.auto_merge_series_by_tmdb_batch, merged_ids,
+                on_progress=_merge_progress("merging_series"),
+            ) or [])
+        # The item list above is deliberately restricted to cards pending TMDB
+        # metadata.  Finish with a cheap DB-derived collision sweep so a card
+        # created while a coalesced import/enrichment run was already active
+        # cannot be stranded merely because it was absent from that item list.
+        pending_series_ids = {item["id"] for item in pending_series}
+        collision_ids = item_ids if item_ids is not None else pending_series_ids
+        if collision_ids:
+            merge_events.extend(await _run_scoped_collision_sweep(
+                functools.partial(vod_db.auto_merge_series_tmdb_collisions, on_progress=_merge_progress("checking_series")),
+                set(collision_ids),
+            ))
+    finally:
+        _end_tmdb_progress()
     return merge_events
 
 

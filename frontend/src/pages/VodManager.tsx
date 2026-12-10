@@ -1981,6 +1981,7 @@ interface TmdbEnrichProgress {
   running: boolean
   total: number; done: number; errors: number
   started_at: number | null; finished_at: number | null
+  phase?: string
 }
 interface EpisodeDiscoveryProgress {
   running: boolean
@@ -10956,7 +10957,7 @@ export default function VodManager({ activeTab, setActiveTab, dvrSubTab, setDvrS
         <div className="mb-3 rounded-md border border-cyan-500/30 bg-cyan-500/5 px-3 py-2 text-xs text-cyan-200">
           <span className="inline-flex items-center gap-1.5">
             <Loader2 size={13} className="animate-spin" />
-            TMDB metadata {tmdbEnrichProgress.done.toLocaleString()} / {tmdbEnrichProgress.total.toLocaleString()}
+            {tmdbEnrichProgress.phase?.startsWith('merging') ? 'Merging duplicates' : tmdbEnrichProgress.phase?.startsWith('checking') ? 'Checking for duplicates' : 'TMDB metadata'} {tmdbEnrichProgress.done.toLocaleString()} / {tmdbEnrichProgress.total.toLocaleString()}
             {tmdbEnrichProgress.errors > 0 && ` · ${tmdbEnrichProgress.errors} unavailable`}
           </span>
           <span className="ml-2 text-muted-foreground">Provider catalog connections are not used for these titles.</span>

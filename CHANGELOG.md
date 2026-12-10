@@ -41,6 +41,19 @@ included.
 | Poster repair and Fix posters now button | — | ✅ Fork only; not yet proposed (the PRs it waited on, #74, #75, #77 and #78, shipped in v0.3.17) |
 | More poster choices and the tidier poster picker | — | ✅ Fork only; built on this fork's Missing Artwork picker, which has to go upstream first |
 
+## 2026-12-10 (Adding a provider: much faster duplicate merge, visible progress)
+
+- ✅ After a large import, the duplicate merge no longer rescans every title of
+  the same year for each movie or TV show. It looks them up in an index built
+  once per pass (measured on a 120,000-movie catalog: 23 ms per movie before,
+  under 0.01 ms after, same matches). Merge rules are unchanged.
+- ✅ The status line now names the merge and duplicate-check steps with their own
+  counters, instead of sitting at "15000/15000" until they finished.
+  - Files touched: `backend/vod_db.py` (`_NameYearIndex`, the merge batch and
+    collision sweeps), `backend/vod_importer.py` (TMDB progress phases),
+    `frontend/src/App.tsx`, `frontend/src/pages/VodManager.tsx`; new test
+    `test_merge_sweep_index_progress.py`.
+
 ## 2026-12-08 (Upstream v0.3.22 guard, Orphan Checker fixes, source order)
 
 - ✅🔼 **Upstream v0.3.22: same title and year, different TMDB ID.** Manual year,
