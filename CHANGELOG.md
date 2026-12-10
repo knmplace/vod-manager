@@ -43,6 +43,11 @@ included.
 | Poster repair and Fix posters now button | — | ✅ Fork only; not yet proposed (the PRs it waited on, #74, #75, #77 and #78, shipped in v0.3.17) |
 | More poster choices and the tidier poster picker | — | ✅ Fork only; built on this fork's Missing Artwork picker, which has to go upstream first |
 
+## 2026-12-10 (Version label reads 0.3.22)
+
+- The app version now reads 0.3.22, matching the upstream changes this build
+  already includes.
+
 ## 2026-12-10 (Every import gets enriched; the TMDB backlog drains)
 
 - ✅ An import that finishes while enrichment is busy is now queued and gets its
