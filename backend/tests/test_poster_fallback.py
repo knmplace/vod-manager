@@ -126,8 +126,8 @@ def test_bulk_enrich_sweeps_only_the_series_it_changed(monkeypatch):
     monkeypatch.setattr(vod_importer.vod_db, "auto_merge_series_by_tmdb_batch", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(vod_importer.vod_db, "auto_merge_movies_by_tmdb_batch", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(vod_importer.vod_db, "auto_merge_series_tmdb_collisions",
-                        lambda series_ids=None: swept.append(series_ids))
-    monkeypatch.setattr(vod_importer.vod_db, "auto_merge_movie_tmdb_collisions", lambda *_: [])
+                        lambda series_ids=None, on_progress=None: swept.append(series_ids))
+    monkeypatch.setattr(vod_importer.vod_db, "auto_merge_movie_tmdb_collisions", lambda *_args, **_kwargs: [])
     monkeypatch.setitem(vod_importer._ENRICH_PROGRESS, "running", False)
     asyncio.run(vod_importer.bulk_enrich_all())
     assert swept == [{1, 3}]

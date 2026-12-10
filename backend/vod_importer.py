@@ -2132,6 +2132,9 @@ _TMDB_ENRICH_PROGRESS: dict = {
 }
 _POST_IMPORT_ENRICH_TASK: asyncio.Task | None = None
 _BACKGROUND_TMDB_TASK: asyncio.Task | None = None
+# KNM: 2026-12-10 -- imports that finish while enrichment is busy wait here;
+# they used to be dropped, leaving their titles without an enrichment pass.
+_PENDING_POST_IMPORT: list[dict] = []
 
 # The first pass is deliberately bounded.  The remaining eligible records are
 # handled by the low-priority continuation so a large provider catalog does
@@ -2246,6 +2249,11 @@ async def bulk_enrich_tmdb_series_metadata(
     resolved: list[dict] = []
     merged_ids: list[int] = []
 
+    _TMDB_ENRICH_PROGRESS.update({
+        "running": bool(series_by_tmdb_id), "phase": "lookup_series", "done": 0,
+        "total": len(series_by_tmdb_id), "errors": 0, "started_at": time.time(), "finished_at": None,
+    })
+
     async def worker() -> None:
         while True:
             try:
@@ -2284,11 +2292,14 @@ async def bulk_enrich_tmdb_series_metadata(
                     await _to_thread(vod_db.clear_tmdb_lookup_failure, "series", series["id"])
             except Exception:
                 logger.exception("[vod_importer] TMDB series metadata failed for tmdb_id=%s", tmdb_id)
+                _TMDB_ENRICH_PROGRESS["errors"] += 1
+            finally:
+                _TMDB_ENRICH_PROGRESS["done"] += 1
 
-    await asyncio.gather(*(worker() for _ in range(min(max(1, concurrency), len(series_by_tmdb_id) or 1))))
-    for offset in range(0, len(resolved), _MOVIE_BATCH_CHUNK_SIZE):
-        await _to_thread(vod_db.apply_series_tmdb_metadata_batch, resolved[offset:offset + _MOVIE_BATCH_CHUNK_SIZE])
     try:
+        await asyncio.gather(*(worker() for _ in range(min(max(1, concurrency), len(series_by_tmdb_id) or 1))))
+        for offset in range(0, len(resolved), _MOVIE_BATCH_CHUNK_SIZE):
+            await _to_thread(vod_db.apply_series_tmdb_metadata_batch, resolved[offset:offset + _MOVIE_BATCH_CHUNK_SIZE])
         merge_events = []
         if merged_ids:
             # Same TMDB id remains insufficient to merge different-language cards.
@@ -2463,18 +2474,21 @@ async def _post_import_enrichment(
 ) -> None:
     """Give import-time catalog work priority over the provider trickle."""
     lock = _enrichment_activity_lock()
-    if _EPISODE_DISCOVERY_TASK is not None:
-        cancel_episode_discovery()
-    await lock.acquire()
-    try:
-        await _post_import_enrichment_locked(
-            track_catalog_workflow=track_catalog_workflow,
-            changed_movie_ids=changed_movie_ids,
-            changed_series_ids=changed_series_ids,
-            workflow_run_id=workflow_run_id,
-        )
-    finally:
-        lock.release()
+    request = {
+        "track_catalog_workflow": track_catalog_workflow,
+        "changed_movie_ids": changed_movie_ids,
+        "changed_series_ids": changed_series_ids,
+        "workflow_run_id": workflow_run_id,
+    }
+    while request:
+        if _EPISODE_DISCOVERY_TASK is not None:
+            cancel_episode_discovery()
+        await lock.acquire()
+        try:
+            await _post_import_enrichment_locked(**request)
+        finally:
+            lock.release()
+        request = _PENDING_POST_IMPORT.pop(0) if _PENDING_POST_IMPORT else None
 
 
 async def _post_import_enrichment_locked(
@@ -2546,9 +2560,21 @@ def schedule_post_import_enrichment(
     changed_series_ids: set[int] | None = None,
     workflow_run_id: int | None = None,
 ) -> bool:
-    """Queue one reconciliation pass; coalesce overlapping provider imports."""
+    """Start a reconciliation pass, or queue it behind the one running.
+
+    Returns True only when a new pass started now.
+    """
     global _POST_IMPORT_ENRICH_TASK
     if _POST_IMPORT_ENRICH_TASK and not _POST_IMPORT_ENRICH_TASK.done():
+        # An unscoped, untracked request is a manual re-scan; its caller is
+        # told one is already running, so it is not queued.
+        if track_catalog_workflow or changed_movie_ids is not None or changed_series_ids is not None:
+            _PENDING_POST_IMPORT.append({
+                "track_catalog_workflow": track_catalog_workflow,
+                "changed_movie_ids": changed_movie_ids,
+                "changed_series_ids": changed_series_ids,
+                "workflow_run_id": workflow_run_id,
+            })
         return False
     reset_enrichment_progress()
     _TMDB_ENRICH_PROGRESS.update({
@@ -2569,20 +2595,27 @@ def schedule_post_import_enrichment(
 
 
 async def _background_tmdb_enrichment() -> None:
-    """Process one small low-priority scheduled TMDB batch.
+    """Work through the whole TMDB backlog in small low-priority batches.
+
+    The pending list is taken once, so a title whose lookup keeps failing is
+    tried once and cannot hold back the ones behind it. The activity lock is
+    released between batches so imports and other work get a turn.
 
     Episode discovery is not done here: run_episode_trickle_tick paces it on
     its own schedule, and a show opened by a user uses the on-demand path.
     """
     lock = _enrichment_activity_lock()
-    await lock.acquire()
-    try:
-        if await _to_thread(vod_db.count_movies_pending_tmdb_enrichment):
-            await bulk_enrich_tmdb_movies(concurrency=2, limit=_TMDB_BACKGROUND_BATCH)
-        if await _to_thread(vod_db.count_series_pending_tmdb_metadata_enrichment):
-            await bulk_enrich_tmdb_series_metadata(concurrency=2, limit=_TMDB_BACKGROUND_BATCH)
-    finally:
-        lock.release()
+    movie_ids: list[int] = []
+    series_ids: list[int] = []
+    if await _to_thread(vod_db.count_movies_pending_tmdb_enrichment):
+        movie_ids = await _to_thread(vod_db.list_movie_ids_pending_tmdb_enrichment)
+    if await _to_thread(vod_db.count_series_pending_tmdb_metadata_enrichment):
+        series_ids = [row["id"] for row in await _to_thread(vod_db.list_series_pending_tmdb_metadata_enrichment)]
+    for enrich, ids in ((bulk_enrich_tmdb_movies, movie_ids), (bulk_enrich_tmdb_series_metadata, series_ids)):
+        for offset in range(0, len(ids), _TMDB_BACKGROUND_BATCH):
+            async with lock:
+                await enrich(concurrency=2, item_ids=set(ids[offset:offset + _TMDB_BACKGROUND_BATCH]))
+            await asyncio.sleep(_TMDB_BACKGROUND_DELAY_SECONDS)
 
 
 # KNM: 2026-10-03 -- indirection so tests can observe the trickle's pacing.
@@ -2619,6 +2652,10 @@ async def run_episode_trickle_tick(
         )
     finally:
         _EPISODE_TRICKLE_RUNNING = False
+
+
+def schedule_background_tmdb_work() -> None:
+    _schedule_background_tmdb_work()
 
 
 def _schedule_background_tmdb_work() -> None:
@@ -3235,7 +3272,7 @@ async def bulk_enrich_all(concurrency: int = 8, force: bool = False, pending_onl
     never double-runs during a bulk pass -- single on-demand enrich (outside
     bulk_enrich_all) keeps its immediate inline merge unchanged."""
     global _ENRICH_CANCEL_REQUESTED
-    if _ENRICH_PROGRESS["running"] or (_BACKGROUND_TMDB_TASK and not _BACKGROUND_TMDB_TASK.done()):
+    if _ENRICH_PROGRESS["running"]:
         logger.info("[vod_importer] enrichment already running; skipping overlapping catalog run")
         return
     lock = _enrichment_activity_lock()
@@ -3249,6 +3286,7 @@ async def bulk_enrich_all(concurrency: int = 8, force: bool = False, pending_onl
     try:
         await _bulk_enrich_all_inner(concurrency, force, pending_only)
     finally:
+        _end_tmdb_progress()
         _BULK_CHANGED_IDS.reset(changed_token)
         _in_bulk_enrich.reset(pool_token)
         _BULK_NO_PROVIDER_FETCH.reset(no_fetch_token)
@@ -3413,22 +3451,30 @@ async def _bulk_enrich_all_inner(concurrency: int, force: bool, pending_only: bo
         merged_movie_ids &= changed["movie"]
         merged_series_ids &= changed["series"]
         if merged_movie_ids:
-            await _to_thread(vod_db.auto_merge_movies_by_tmdb_batch, merged_movie_ids, should_stop=cancelled)
+            await _to_thread(
+                vod_db.auto_merge_movies_by_tmdb_batch, merged_movie_ids, should_stop=cancelled,
+                on_progress=_merge_progress("merging"),
+            )
         if cancelled():
             return
         if merged_series_ids:
-            await _to_thread(vod_db.auto_merge_series_by_tmdb_batch, merged_series_ids, should_stop=cancelled)
+            await _to_thread(
+                vod_db.auto_merge_series_by_tmdb_batch, merged_series_ids, should_stop=cancelled,
+                on_progress=_merge_progress("merging_series"),
+            )
         if cancelled():
             return
         # Reconcile only the IDs touched by this bounded run.  A full collision
         # scan remains available only as an explicit maintenance call.
         if merged_movie_ids:
             await _run_scoped_collision_sweep(
-                vod_db.auto_merge_movie_tmdb_collisions, merged_movie_ids,
+                functools.partial(vod_db.auto_merge_movie_tmdb_collisions, on_progress=_merge_progress("checking")),
+                merged_movie_ids,
             )
         if merged_series_ids and not cancelled():
             await _run_scoped_collision_sweep(
-                vod_db.auto_merge_series_tmdb_collisions, merged_series_ids,
+                functools.partial(vod_db.auto_merge_series_tmdb_collisions, on_progress=_merge_progress("checking_series")),
+                merged_series_ids,
             )
     finally:
         was_cancelled = _ENRICH_CANCEL_REQUESTED

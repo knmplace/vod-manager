@@ -121,6 +121,7 @@ const TMDB_PHASE_LABELS: Record<string, string> = {
   saving: 'Saving TMDB details',
   merging: 'Merging duplicate movies',
   checking: 'Checking movies for duplicates',
+  lookup_series: 'TV show TMDB lookups',
   merging_series: 'Merging duplicate TV shows',
   checking_series: 'Checking TV shows for duplicates',
 }

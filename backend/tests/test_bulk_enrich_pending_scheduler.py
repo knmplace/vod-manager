@@ -69,6 +69,14 @@ def test_scheduler_runs_pending_only(monkeypatch):
     assert calls == [{"pending_only": True}]
 
 
+def movie_sweep(*_args, **_kwargs):
+    return []
+
+
+def series_sweep(*_args, **_kwargs):
+    return []
+
+
 @pytest.fixture()
 def bulk_env(monkeypatch):
     """Full (non-pending) run over movies 10, 11 and series 20, 21; only movie
@@ -85,23 +93,24 @@ def bulk_env(monkeypatch):
         return {"fetched": series_id == 20, "reason": None}
 
     async def fake_sweep(sweep, ids):
-        key = "movie_collisions" if sweep == "movie" else "series_collisions"
+        # The sweep arrives wrapped with its progress callback.
+        key = "movie_collisions" if sweep.func is movie_sweep else "series_collisions"
         swept[key].append(set(ids))
         return []
 
     monkeypatch.setattr(vod_importer, "enrich_movie", fake_enrich_movie)
     monkeypatch.setattr(vod_importer, "enrich_series_source_only", fake_series_source_only)
     monkeypatch.setattr(vod_importer, "_run_scoped_collision_sweep", fake_sweep)
-    monkeypatch.setattr(vod_importer.vod_db, "auto_merge_movie_tmdb_collisions", "movie")
-    monkeypatch.setattr(vod_importer.vod_db, "auto_merge_series_tmdb_collisions", "series")
+    monkeypatch.setattr(vod_importer.vod_db, "auto_merge_movie_tmdb_collisions", movie_sweep)
+    monkeypatch.setattr(vod_importer.vod_db, "auto_merge_series_tmdb_collisions", series_sweep)
     monkeypatch.setattr(vod_importer.vod_db, "list_providers", lambda: [provider])
     monkeypatch.setattr(vod_importer.vod_db, "list_all_movie_ids", lambda **kw: [10, 11])
     monkeypatch.setattr(vod_importer.vod_db, "list_all_series_ids", lambda **kw: [20, 21])
     monkeypatch.setattr(vod_importer.vod_db, "apply_movie_enrichment_batch", lambda items: None)
     monkeypatch.setattr(vod_importer.vod_db, "auto_merge_movies_by_tmdb_batch",
-                        lambda ids, should_stop=None: swept["movie"].append(set(ids)))
+                        lambda ids, should_stop=None, on_progress=None: swept["movie"].append(set(ids)))
     monkeypatch.setattr(vod_importer.vod_db, "auto_merge_series_by_tmdb_batch",
-                        lambda ids, should_stop=None: swept["series"].append(set(ids)))
+                        lambda ids, should_stop=None, on_progress=None: swept["series"].append(set(ids)))
     monkeypatch.setitem(vod_importer._ENRICH_PROGRESS, "running", False)
     return swept
 

@@ -322,6 +322,9 @@ async def _vod_enrichment_scheduler() -> None:
     This is a pending-work check rather than a blanket provider re-fetch, so
     it is safe to run shortly after every startup. Completed metadata and
     episode sources are skipped by their ingestion gates."""
+    # KNM: 2026-12-10 -- resume the TMDB backlog right after a restart; it used
+    # to wait for the next import and then do a single batch.
+    vod_importer.schedule_background_tmdb_work()
     last_run = get_last_enrichment_run()
     ttl = vod_db.get_enrichment_ttl_seconds()
     if last_run:

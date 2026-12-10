@@ -39,8 +39,23 @@ included.
 | Episode air dates, release dates and the one-time fill job | [#83](https://github.com/jstevenscl/vod-manager/pull/83) | Included in upstream v0.3.20 |
 | Language review: wanted-language proposals, bulk language apply, larger batches | [#84](https://github.com/jstevenscl/vod-manager/pull/84) | ✅🔼 Included in upstream v0.3.22 |
 | Orphan Checker purge and refresh; card sources in playback order | [#85](https://github.com/jstevenscl/vod-manager/pull/85) | 🔄 Open, awaiting review |
+| Episode and movie saves wait for the database instead of skipping | [#86](https://github.com/jstevenscl/vod-manager/pull/86) | 🔄 Open, awaiting review |
 | Poster repair and Fix posters now button | — | ✅ Fork only; not yet proposed (the PRs it waited on, #74, #75, #77 and #78, shipped in v0.3.17) |
 | More poster choices and the tidier poster picker | — | ✅ Fork only; built on this fork's Missing Artwork picker, which has to go upstream first |
+
+## 2026-12-10 (Every import gets enriched; the TMDB backlog drains)
+
+- ✅ An import that finishes while enrichment is busy is now queued and gets its
+  own pass. Before, it was dropped.
+- ✅ Movies and TV shows waiting for TMDB details are all worked through in small
+  background batches, starting after a restart. Before, one batch of 500 ran
+  after each import.
+- ✅ The scheduled catch-up job and TV show lookups now show their own progress.
+- ✅ Enrich All and the catch-up job are no longer skipped while the background
+  TMDB pass is running.
+- A restart in the middle of a duplicate merge still drops what is left of it.
+  - Files touched: `backend/vod_importer.py`, `backend/main.py`,
+    `frontend/src/App.tsx`; new test `test_enrichment_completes.py`.
 
 ## 2026-12-10 (Episodes no longer lost when the database is busy)
 
@@ -51,7 +66,7 @@ included.
 - ✅ A failed batch write no longer stalls the enrichment job.
 - ✅ Saving movie details waits for other writes the same way.
 - Shows already left without episodes by this are not repaired automatically.
-- Not yet proposed upstream; the same save code is there.
+- 🔄 Proposed upstream as [PR #86](https://github.com/jstevenscl/vod-manager/pull/86); open, awaiting review.
   - Files touched: `backend/vod_db.py` (`enrich_series_episodes_batch`,
     `apply_movie_enrichment_batch`),
     `backend/vod_importer.py` (`_enrich_one_series_source`,
@@ -73,10 +88,6 @@ included.
   lookup and no bulk TMDB job, so it does not have this slowdown.
 - Deployed and started cleanly on 2026-12-10. The faster merge and the new
   status text have not yet been seen on a live large import.
-- Known open items:
-  - The scheduled catch-up job gets the faster merge but shows no merge counter.
-  - Imports that finish while a long enrichment is running do not get their own
-    enrichment pass.
 
 ## 2026-12-08 (Upstream v0.3.22 guard, Orphan Checker fixes, source order)
 
