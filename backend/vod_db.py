@@ -8557,7 +8557,9 @@ def set_source_language_probe(kind: str, source_id: int, languages: list[str] | 
     try:
         conn.execute(
             f"""UPDATE {table}
-                SET language_probe_languages=?, language_probe_status=?,
+                SET language_probe_decision=CASE WHEN language_probe_method='{INHERITED_LANGUAGE_METHOD}'
+                        THEN NULL ELSE language_probe_decision END,
+                    language_probe_languages=?, language_probe_status=?,
                     language_probe_error=?, language_probe_method=?,
                     language_probe_confidence=?, language_probed_at=?,
                     language_probe_failures=0, language_probe_last_failed_at=NULL,
@@ -8588,6 +8590,84 @@ def canonical_language(code: str | None) -> str | None:
         return None
     code = str(code).strip().upper()
     return _LANGUAGE_ALIASES.get(code, code)
+
+
+# KNM: 2026-12-11 -- one confirmed episode settles a show's feed, so the audit
+# no longer downloads every episode. A "feed" is one show from one provider
+# under one configured language and provider category.
+INHERITED_LANGUAGE_METHOD = "inherited_first_episode"
+
+
+def plan_episode_language_check(source_id: int) -> int | None:
+    """Which episode source the audit should open in place of ``source_id``.
+
+    Returns None when an earlier confirmed result already covers it: every
+    waiting episode of the feed is then marked approved without being opened.
+    Anything other than a confirmed, wanted language leaves checking as it was.
+    """
+    conn = _connect()
+    try:
+        feed = [dict(row) for row in conn.execute("""
+            SELECT es.id, es.language, es.language_probe_languages AS tags, es.language_probe_status AS status,
+                   es.language_probe_method AS method, es.language_probe_confidence AS confidence,
+                   es.language_probed_at AS probed_at, es.language_probe_decision AS decision,
+                   COALESCE(es.language_probe_verify, 0) AS verify,
+                   es.language_probe_quarantined_at AS quarantined_at,
+                   COALESCE(es.language_probe_failures, 0) + COALESCE(es.language_probe_transient_failures, 0) AS failures
+            FROM episode_sources target
+            JOIN episodes te ON te.id=target.episode_id
+            JOIN episodes e ON e.series_id=te.series_id
+            JOIN episode_sources es ON es.episode_id=e.id AND es.provider_id=target.provider_id
+                 AND es.language IS target.language
+                 AND es.provider_category_name IS target.provider_category_name
+            WHERE target.id=?
+            ORDER BY COALESCE(e.season_number, 0)=0, e.season_number, e.episode_number, es.id
+        """, (source_id,)).fetchall()]
+    finally:
+        conn.close()
+    target = next((row for row in feed if row["id"] == source_id), None)
+    if not target or target["verify"]:
+        return source_id
+    configured = target["language"]
+    if not any(languages_match(configured, [wanted]) for wanted in get_enabled_languages()):
+        return source_id
+    checked = [row for row in feed if row["probed_at"] and row["method"] != INHERITED_LANGUAGE_METHOD]
+    for row in checked:
+        try:
+            tags = [tag for tag in json.loads(row["tags"] or "[]") if tag != "UNKNOWN"]
+        except (TypeError, ValueError):
+            tags = []
+        if row["decision"] == "rejected" or (tags and not languages_match(configured, tags)):
+            return source_id
+    waiting = [row for row in feed
+               if not row["probed_at"] and row["decision"] is None and not row["verify"]
+               and not row["quarantined_at"]]
+    if not checked:
+        first = next((row for row in waiting if not row["failures"]), None)
+        return first["id"] if first else source_id
+    anchor = checked[0]
+    if anchor["status"] != "auto_approved":
+        return source_id
+    settled = bool(target["probed_at"]) or any(row["id"] == source_id for row in waiting)
+    if not waiting:
+        return None if settled else source_id
+    now = _now()
+    stamped = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    with _WRITE_LOCK:
+        conn = _connect()
+        try:
+            conn.executemany(
+                """UPDATE episode_sources
+                   SET language_probe_languages=?, language_probe_status='auto_approved',
+                       language_probe_decision='approved', language_probe_decided_at=?,
+                       language_probe_method=?, language_probe_confidence='inherited',
+                       language_probed_at=?, language_probe_error=NULL
+                   WHERE id=? AND language_probed_at IS NULL AND language_probe_decision IS NULL""",
+                [(anchor["tags"], now, INHERITED_LANGUAGE_METHOD, stamped, row["id"]) for row in waiting])
+            _commit_with_retry(conn)
+        finally:
+            conn.close()
+    return None if settled else source_id
 
 
 def languages_match(label: str | None, observed) -> bool:

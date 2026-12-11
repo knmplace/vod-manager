@@ -667,11 +667,13 @@ function LanguageProbe({ kind, source, size = 11 }: { kind: 'movie' | 'episode';
   const hasDetectedAudioLanguage = ['observed', 'auto_approved'].includes(res.status ?? '') && labels.length > 0
   const languageSummary = res.status === 'manual_approved'
     ? confirmedLanguage ? `Language: ${confirmedLanguage} (confirmed)` : 'Audio language: unknown'
-    : hasDetectedAudioLanguage ? `Audio: ${labels.join(', ')}` : 'Audio language: unknown'
+    : hasDetectedAudioLanguage
+      ? `Audio: ${labels.join(', ')}${source.language_probe_method === 'inherited_first_episode' && res.confidence === 'inherited' ? ' (from first episode)' : ''}`
+      : 'Audio language: unknown'
   return (
     <span className="flex items-center gap-1.5">
       {note && <span className="text-destructive">{note}</span>}
-      {res.checked && <span className={res.mismatch ? 'text-amber-500' : 'text-muted-foreground'} title={res.status === 'manual_approved' ? 'Language confirmed by a reviewer and saved for this provider source.' : 'Embedded audio-track tags only; this never changes playback eligibility'}>
+      {res.checked && <span className={res.mismatch ? 'text-amber-500' : 'text-muted-foreground'} title={res.status === 'manual_approved' ? 'Language confirmed by a reviewer and saved for this provider source.' : res.confidence === 'inherited' ? 'Not opened: an earlier episode from this provider was confirmed. Use the check button to read this file.' : 'Embedded audio-track tags only; this never changes playback eligibility'}>
         {languageSummary}{res.mismatch ? ' · review' : ''}
       </span>}
       <button

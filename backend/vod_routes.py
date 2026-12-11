@@ -4653,6 +4653,8 @@ async def _language_audit_stats() -> dict:
 
 async def _build_language_mismatch_report() -> dict:
     report = await asyncio.to_thread(vod_db.list_language_mismatches)
+    # KNM: 2026-12-11 -- same TMDB hint the Unknown screen shows; display only
+    report = await asyncio.to_thread(language_autoclean.annotate_unknowns, report)
     report["trickle"] = vod_probe.language_trickle_status()
     report["stats"] = await _language_audit_stats()
     report["errors"] = await asyncio.to_thread(vod_db.list_language_probe_errors)

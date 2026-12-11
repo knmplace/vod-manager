@@ -45,6 +45,16 @@ included.
 
 ## 2026-12-11
 
+### Language checks open far fewer episodes ✅
+
+- For each show on each provider, the check now opens the first episode. If it confirms the provider's language
+  and that language is one you want, the other episodes and seasons, including ones added later, are approved
+  without being downloaded. They read **(from first episode)** and can still be checked by hand.
+- Anything else (another language, no tag, unreadable) is checked and reviewed as before. Movies are unchanged.
+- The **Language Mismatch Report** now shows the language TMDB says each title was made in.
+
+## 2026-12-11
+
 ### Language review screens use far less CPU ✅
 
 - Requests for the mismatch report that arrive together now share one result instead of each rebuilding it.

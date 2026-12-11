@@ -567,6 +567,9 @@ async def language_trickle_once(target: dict | None = None) -> dict:
         if auto_approved and not verify:
             await asyncio.to_thread(vod_db.auto_approve_language_probe_source,
                                     target["kind"], target["source_id"], observed)
+            if target["kind"] == "episode":
+                # KNM: 2026-12-11 - cover the rest of this feed straight away
+                await asyncio.to_thread(vod_db.plan_episode_language_check, target["source_id"])
         await asyncio.to_thread(vod_db.record_language_probe_run,
                                 target["kind"], target["source_id"], target.get("provider_id"),
                                 f"verify_{verify}" if verify else ("auto_approved" if auto_approved else result.get("status") or "observed"),
@@ -644,6 +647,22 @@ def language_trickle_status() -> dict:
     }
 
 
+def _first_episode_targets(targets: list[dict]) -> list[dict]:
+    """KNM: 2026-12-11 - swap each episode for the one that can settle its feed, drop the settled ones."""
+    planned, seen = [], set()
+    for target in targets:
+        if target["kind"] == "episode":
+            source_id = vod_db.plan_episode_language_check(target["source_id"])
+            if source_id is None:
+                continue
+            target = {**target, "source_id": source_id}
+        key = (target["kind"], target["source_id"])
+        if key not in seen:
+            seen.add(key)
+            planned.append(target)
+    return planned
+
+
 async def run_language_trickle_cycle() -> dict:
     """Run one bounded manual/scheduled cycle without bypassing any gates."""
     settings = config.get_language_trickle_settings()
@@ -653,6 +672,7 @@ async def run_language_trickle_cycle() -> dict:
         vod_db.next_language_probe_targets,
         settings["language_trickle_probes_per_cycle"], False,
     )
+    targets = await asyncio.to_thread(_first_episode_targets, targets)
     states = {
         p["provider_id"]: p for p in await asyncio.to_thread(
             vod_db.language_probe_provider_states,

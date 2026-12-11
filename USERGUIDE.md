@@ -2488,6 +2488,14 @@ Nothing is changed until you decide; it is an audit, not an automatic fix.
 
 ![The Language Mismatch Report, with monitoring off, auto-clean off and nothing waiting for review](docs/screenshots/language-mismatch-report.png)
 
+**Shows are checked by their first episode.** For each show on each provider,
+the first episode is opened. If it confirms the provider's language and that
+language is one you want, the rest of that show's episodes, including new
+seasons, are approved without being downloaded and read **(from first
+episode)**. Anything else is checked episode by episode and listed for review.
+Movies are always checked one by one. Mismatch rows also show the language TMDB
+says the title was made in; a provider's copy may be dubbed.
+
 **How a check works.** The app reads only the first small chunk of a source's
 stream (not the whole file), saves it to a temporary file and runs `ffprobe` on
 it to read the audio tracks' language tags. One source can also be checked by
