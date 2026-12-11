@@ -2493,7 +2493,11 @@ the first episode is opened. If it confirms the provider's language and that
 language is one you want, the rest of that show's episodes, including new
 seasons, are approved without being downloaded and read **(from first
 episode)**. Anything else is checked episode by episode and listed for review.
-Movies are always checked one by one. Mismatch rows also show the language TMDB
+Movies are always checked one by one. When the audio holds a language you want
+but the provider labelled the source differently, the label is changed to that
+language and approved without a review (your primary language wins when several
+wanted languages are present); only audio with no wanted language is listed for
+your decision. Mismatch rows also show the language TMDB
 says the title was made in; a provider's copy may be dubbed.
 
 **How a check works.** The app reads only the first small chunk of a source's

@@ -563,6 +563,15 @@ async def language_trickle_once(target: dict | None = None) -> dict:
         # result as needing review unless the configured language is present.
         verify = result.get("verify")  # KNM: 2026-11-05 - re-check already settled the row
         mismatch = bool(observed and not auto_approved and observed != [configured] and not verify)
+        relabeled = None
+        if mismatch:
+            # KNM: 2026-12-11 - a wanted language in the audio is settled, not reviewed
+            relabeled = await asyncio.to_thread(
+                vod_db.auto_apply_wanted_language, target["kind"], target["source_id"], observed)
+            if relabeled:
+                mismatch = False
+                if target["kind"] == "episode":
+                    await asyncio.to_thread(vod_db.plan_episode_language_check, target["source_id"])
         wanted_match = bool(observed and all(any(_configured_present(w, [o]) for w in wanted) for o in observed))
         if auto_approved and not verify:
             await asyncio.to_thread(vod_db.auto_approve_language_probe_source,
@@ -572,10 +581,10 @@ async def language_trickle_once(target: dict | None = None) -> dict:
                 await asyncio.to_thread(vod_db.plan_episode_language_check, target["source_id"])
         await asyncio.to_thread(vod_db.record_language_probe_run,
                                 target["kind"], target["source_id"], target.get("provider_id"),
-                                f"verify_{verify}" if verify else ("auto_approved" if auto_approved else result.get("status") or "observed"),
+                                f"verify_{verify}" if verify else ("auto_approved" if auto_approved else "auto_relabeled" if relabeled else result.get("status") or "observed"),
                                 configured, observed,
                                 wanted, mismatch, wanted_match, result.get("error"))
-        if result.get("mismatch"):
+        if result.get("mismatch") and not relabeled:
             import notices
             if not await asyncio.to_thread(vod_db.has_open_notice_kind, "language_mismatch"):
                 await asyncio.to_thread(

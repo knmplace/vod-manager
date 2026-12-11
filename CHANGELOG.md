@@ -50,7 +50,12 @@ included.
 - For each show on each provider, the check now opens the first episode. If it confirms the provider's language
   and that language is one you want, the other episodes and seasons, including ones added later, are approved
   without being downloaded. They read **(from first episode)** and can still be checked by hand.
-- Anything else (another language, no tag, unreadable) is checked and reviewed as before. Movies are unchanged.
+- When the audio holds a language you want but the provider labelled the source differently (for example a
+  Spanish-labelled show with English audio), the source is relabelled to that language and approved without a
+  review, as if you had clicked Apply. Your primary language wins when several wanted languages are present.
+  A confirmed first episode relabels the rest of its feed the same way.
+- Audio with no wanted language still goes to **Language Mismatch**, and untagged or unreadable audio to
+  **Unknown Language**, as before. Movies are checked one by one as before.
 - The **Language Mismatch Report** now shows the language TMDB says each title was made in.
 
 ## 2026-12-11
