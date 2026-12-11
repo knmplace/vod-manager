@@ -43,6 +43,16 @@ included.
 | Poster repair and Fix posters now button | — | ✅ Fork only; not yet proposed (the PRs it waited on, #74, #75, #77 and #78, shipped in v0.3.17) |
 | More poster choices and the tidier poster picker | — | ✅ Fork only; built on this fork's Missing Artwork picker, which has to go upstream first |
 
+## 2026-12-11
+
+### Language review screens use far less CPU ✅
+
+- Requests for the mismatch report that arrive together now share one result instead of each rebuilding it.
+- Bulk actions on **Probe Issues** and **Unknown Language** reload the report once at the end, not after every row.
+- New database indexes find pending and failed language checks without scanning every source. They are built
+  automatically at the first start.
+- The history statistics on the report refresh at most once a minute.
+
 ## 2026-12-10 (Version label reads 0.3.22)
 
 - The app version now reads 0.3.22, matching the upstream changes this build

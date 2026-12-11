@@ -1692,6 +1692,13 @@ def _migrate(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_series_metadata_review_flag ON series(id) WHERE review_excluded=0 AND needs_year_review=1")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_series_metadata_review_missing ON series(id) WHERE review_excluded=0 AND tmdb_id IS NULL AND year IS NULL")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_series_metadata_review_no_tmdb ON series(id) WHERE review_excluded=0 AND tmdb_id IS NULL")
+    # KNM: 2026-12-11 -- the language review report only needs the few rows
+    # awaiting a decision or in error; without these it scanned every source.
+    for table, parent in (("movie_sources", "movie_id"), ("episode_sources", "episode_id")):
+        conn.execute(f"CREATE INDEX IF NOT EXISTS idx_{table}_lang_pending ON {table}({parent}) "
+                     "WHERE language_probe_status='observed' AND language_probe_decision IS NULL")
+        conn.execute(f"CREATE INDEX IF NOT EXISTS idx_{table}_lang_error ON {table}({parent}) "
+                     "WHERE language_probe_status='error'")
     # KNM: 2026-10-14 -- heal movies enriched before _release_year_fields
     # existed: held, yearless, but TMDB already gave a release date. A no-op
     # once caught up.

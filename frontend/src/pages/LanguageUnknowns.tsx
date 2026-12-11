@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Archive, ArrowLeft, Check, Loader2, RefreshCw, RotateCcw, Trash2 } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import api from '@/lib/api'
@@ -21,10 +21,11 @@ export default function LanguageUnknowns() {
   const settings = useQuery<{ language_trickle_enabled: boolean }>({ queryKey: ['language-trickle-settings'], queryFn: () => api.get('/vod/language-trickle/settings/').then((r) => r.data) })
   const report = useQuery<UnknownReport>({ queryKey: ['language-unknown-report', provider], queryFn: () => api.get('/vod/language-unknown-report/', { params: provider ? { provider } : undefined }).then((r) => r.data), refetchInterval: () => settings.data?.language_trickle_enabled ? 30_000 : false })
   const credentials = useQuery<XcCredentials>({ queryKey: ['vod-xc-credentials'], queryFn: () => api.get('/vod/xc-credentials/').then((r) => r.data), retry: false })
+  const bulkRunning = useRef(false)
   const action = useMutation({
     mutationFn: ({ row, value, language }: { row: UnknownRow; value: ActionValue; language?: string }) => api.post(`/vod/language-probe-errors/${row.kind}/${row.source_id}/action/`, { action: value, ...(language ? { language } : {}) }).then((r) => r.data),
-    onSuccess: (result) => { notify(result.action === 'deleted' ? 'Source deleted.' : result.action === 'approved' ? `${result.language || 'Language'} recorded as confirmed. This source will not be scanned again.` : 'Source returned to the probe queue.'); qc.invalidateQueries({ queryKey: ['language-unknown-report'] }); qc.invalidateQueries({ queryKey: ['language-mismatch-report'] }) },
-    onError: (e: any) => notify(e?.response?.data?.detail ?? 'Could not update the unknown-language source.'),
+    onSuccess: (result) => { if (bulkRunning.current) return; notify(result.action === 'deleted' ? 'Source deleted.' : result.action === 'approved' ? `${result.language || 'Language'} recorded as confirmed. This source will not be scanned again.` : 'Source returned to the probe queue.'); qc.invalidateQueries({ queryKey: ['language-unknown-report'] }); qc.invalidateQueries({ queryKey: ['language-mismatch-report'] }) },
+    onError: (e: any) => { if (!bulkRunning.current) notify(e?.response?.data?.detail ?? 'Could not update the unknown-language source.') },
   })
   const bulkApproval = useMutation({
     mutationFn: ({ sources, language }: { sources: { kind: UnknownRow['kind']; source_id: number }[]; language: string; selectedKeys: string[]; selectedCount: number }) =>
@@ -121,9 +122,17 @@ export default function LanguageUnknowns() {
     const remaining = targets.length - batch.length
     const message = value === 'retry' ? `Retry ${batch.length} selected language checks?` : `Delete the next ${batch.length} selected source${batch.length === 1 ? '' : 's'}? This cannot be undone.${remaining ? `\n\n${remaining} other selected source${remaining === 1 ? '' : 's'} will not be deleted and will remain selected.` : ''}`
     if (!window.confirm(message)) return
-    batch.reduce((promise, row) => promise.then(() => action.mutateAsync({ row, value })), Promise.resolve()).then(() => {
+    // Reload the reports once at the end, not after every row: each reload is a heavy query.
+    bulkRunning.current = true
+    let done = 0
+    batch.reduce((promise, row) => promise.then(() => action.mutateAsync({ row, value })).then(() => { done += 1 }), Promise.resolve()).then(() => {
       setSelected((old) => { const next = new Set(old); batch.forEach((row) => next.delete(key(row))); return next })
       setSelectionAnchor(null)
+    }).catch((e: any) => notify(e?.response?.data?.detail ?? 'Could not update the unknown-language source.')).finally(() => {
+      bulkRunning.current = false
+      notify(`${done} of ${batch.length} sources updated.`)
+      qc.invalidateQueries({ queryKey: ['language-unknown-report'] })
+      qc.invalidateQueries({ queryKey: ['language-mismatch-report'] })
     })
   }
 
