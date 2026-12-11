@@ -54,6 +54,8 @@ included.
   Spanish-labelled show with English audio), the source is relabelled to that language and approved without a
   review, as if you had clicked Apply. Your primary language wins when several wanted languages are present.
   A confirmed first episode relabels the rest of its feed the same way.
+- Audio tagged **MULTI** (several languages, not named) under a label you already want keeps the label and is
+  approved without a review, since nothing contradicts it.
 - Audio with no wanted language still goes to **Language Mismatch**, and untagged or unreadable audio to
   **Unknown Language**, as before. Movies are checked one by one as before.
 - The **Language Mismatch Report** now shows the language TMDB says each title was made in.

@@ -8611,6 +8611,42 @@ def choose_wanted_language(observed) -> str | None:
     return None
 
 
+def _audio_supports_label(label, tags) -> bool:
+    """True when the audio tags contain the label's language, or say "multiple
+    languages" (MULTI) without naming them, which cannot contradict the label."""
+    return languages_match(label, tags) or any(canonical_language(tag) == "MULTI" for tag in tags or [])
+
+
+def auto_approve_multi_audio(kind: str, source_id: int, observed) -> bool:
+    """Approve a source whose audio is tagged MULTI when its label is already a
+    wanted language: the file claims several tracks without naming them, so
+    nothing contradicts the label and there is nothing for a person to decide."""
+    table = "movie_sources" if kind == "movie" else "episode_sources"
+    usable = [tag for tag in observed or [] if tag and tag != "UNKNOWN"]
+    if not any(canonical_language(tag) == "MULTI" for tag in usable):
+        return False
+    now = _now()
+    with _WRITE_LOCK:
+        conn = _connect()
+        try:
+            row = conn.execute(f"SELECT language FROM {table} WHERE id=?", (source_id,)).fetchone()
+            if not row or not any(languages_match(row["language"], [w]) for w in get_enabled_languages()):
+                return False
+            conn.execute(
+                f"""UPDATE {table}
+                    SET language_probe_status='auto_approved', language_probe_decision='approved',
+                        language_probe_decided_at=?, language_probe_method='auto_approved_multi_audio',
+                        language_probe_error=NULL, language_probe_failures=0,
+                        language_probe_last_failed_at=NULL, language_probe_quarantined_at=NULL,
+                        language_probe_transient_failures=0, language_probe_recheck_at=NULL
+                    WHERE id=?""",
+                (now, source_id))
+            _commit_with_retry(conn)
+            return True
+        finally:
+            conn.close()
+
+
 def auto_apply_wanted_language(kind: str, source_id: int, observed) -> str | None:
     """Record a wanted language found in the audio when the source is labelled
     otherwise, exactly as a person approving the mismatch would. Returns the
@@ -8676,11 +8712,11 @@ def plan_episode_language_check(source_id: int) -> int | None:
     language = anchor["language"]
     anchor_tags = usable(anchor)
     wanted_now = any(languages_match(language, [wanted]) for wanted in get_enabled_languages())
-    if anchor["decision"] != "approved" or not wanted_now or not languages_match(language, anchor_tags):
+    if anchor["decision"] != "approved" or not wanted_now or not _audio_supports_label(language, anchor_tags):
         return source_id
     for row in checked:
         tags = usable(row)
-        if row["decision"] == "rejected" or (tags and not languages_match(language, tags)):
+        if row["decision"] == "rejected" or (tags and not _audio_supports_label(language, tags)):
             return source_id
     settled = bool(target["probed_at"]) or any(row["id"] == source_id for row in waiting)
     if not waiting:

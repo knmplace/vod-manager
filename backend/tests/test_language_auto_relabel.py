@@ -204,3 +204,49 @@ def test_the_same_show_on_another_provider_is_judged_by_its_own_audio(db, monkey
     assert {_row(db, "episode_sources", s)["language"] for s in feed_one} == {"EN"}
     assert {_row(db, "episode_sources", s)["language"] for s in feed_two} == {"ES"}
     assert _pending(db) == set(feed_two)
+
+
+def test_multi_audio_keeps_a_wanted_label_without_review(db, monkeypatch):
+    pid = _setup(db)
+    source = _movie(db, pid, "Film", "EN")
+    _fake_probe(db, monkeypatch, lambda sid: ["MULTI"])
+    _cycle()
+    row = _row(db, "movie_sources", source)
+    assert row["language"] == "EN"
+    assert row["language_probe_decision"] == "approved"
+    assert source not in _pending(db)
+    assert not db.has_open_notice_kind("language_mismatch")
+    conn = db._connect()
+    status = conn.execute("SELECT status, mismatch FROM language_probe_runs").fetchone()
+    conn.close()
+    assert (status["status"], status["mismatch"]) == ("auto_approved", 0)
+
+
+def test_multi_audio_alongside_another_language_still_keeps_the_label(db, monkeypatch):
+    pid = _setup(db)
+    source = _movie(db, pid, "Film", "ES")
+    _fake_probe(db, monkeypatch, lambda sid: ["MULTI", "JA"])
+    _cycle()
+    assert _row(db, "movie_sources", source)["language"] == "ES"
+    assert source not in _pending(db)
+
+
+def test_multi_audio_does_not_rescue_an_unwanted_label(db, monkeypatch):
+    pid = _setup(db)
+    source = _movie(db, pid, "Film", "JA")
+    _fake_probe(db, monkeypatch, lambda sid: ["MULTI"])
+    _cycle()
+    assert _row(db, "movie_sources", source)["language_probe_decision"] is None
+    assert source in _pending(db)
+
+
+def test_a_multi_audio_first_episode_settles_the_feed_and_keeps_its_label(db, monkeypatch):
+    pid = _setup(db)
+    first, second, third = _show(db, pid, "EN")
+    opened = _fake_probe(db, monkeypatch, lambda sid: ["MULTI"])
+    _cycle()
+    assert opened == [first]
+    for source in (second, third):
+        row = _row(db, "episode_sources", source)
+        assert row["language"] == "EN"
+        assert row["language_probe_decision"] == "approved"
