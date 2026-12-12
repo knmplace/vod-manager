@@ -43,6 +43,12 @@ included.
 | Poster repair and Fix posters now button | — | ✅ Fork only; not yet proposed (the PRs it waited on, #74, #75, #77 and #78, shipped in v0.3.17) |
 | More poster choices and the tidier poster picker | — | ✅ Fork only; built on this fork's Missing Artwork picker, which has to go upstream first |
 
+## 2026-12-12
+
+### Memory is handed back instead of only growing ✅
+
+After a few hours the app held about 3 GB, about 1.9 GB of it freed memory kept in one allocator pool per thread. The image now limits that to two pools (`MALLOC_ARENA_MAX=2`), and a background task returns freed memory to the system every 5 minutes. No setting to change. Memory should now rise and fall with the work being done.
+
 ## 2026-12-11
 
 ### Language checks open far fewer episodes ✅

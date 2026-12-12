@@ -26,6 +26,8 @@ ENV GIT_SHA=$GIT_SHA
 ENV GIT_REF=$GIT_REF
 
 ENV PYTHONUNBUFFERED=1
+# KNM: one malloc arena per thread kept ~2 GB of freed memory resident; cap it 2026-12-12
+ENV MALLOC_ARENA_MAX=2
 
 EXPOSE 8282
 

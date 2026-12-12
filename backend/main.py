@@ -23,6 +23,7 @@ import dispatcharr_dvr_importer
 import emby_vod_importer
 import library_importer
 import library_presence
+import memory_trim
 import rclone_client
 import plex_importer
 import auto_episode_titles
@@ -548,6 +549,7 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(_uncategorized_sweep_loop()),
         asyncio.create_task(_smart_category_scheduler()),
         asyncio.create_task(hls_sweep_loop()),
+        asyncio.create_task(memory_trim.trim_loop(memory_trim.clamp_interval(memory_trim.DEFAULT_INTERVAL_SECONDS))),  # KNM: return freed heap to the OS 2026-12-12
     ]
     yield
     for task in tasks:
