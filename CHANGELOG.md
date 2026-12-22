@@ -43,6 +43,12 @@ included.
 | Poster repair and Fix posters now button | — | ✅ Fork only; not yet proposed (the PRs it waited on, #74, #75, #77 and #78, shipped in v0.3.17) |
 | More poster choices and the tidier poster picker | — | ✅ Fork only; built on this fork's Missing Artwork picker, which has to go upstream first |
 
+## 2026-12-22
+
+### Starting a movie no longer waits about 3 seconds in the manager ✅
+
+Every request for a movie stream first looked up its source by ranking the sources of every movie in the catalogue (about 330,000) and keeping one, which took about 2.7 seconds each time. A player that opens a title several times (probe, then play) waited that long on each open. The lookup now ranks only the sources of the requested movie and answers in about a millisecond, with the same result.
+
 ## 2026-12-12
 
 ### Memory is handed back instead of only growing ✅

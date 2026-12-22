@@ -8395,11 +8395,16 @@ def _enabled_languages_clause(column: str) -> tuple[str, list[str]]:
     return f"(COALESCE({column}, 'EN') IN ({placeholders}) OR {column} = '{MULTI_LANGUAGE}')", codes
 
 
-def _best_source_cte() -> str:
+def _best_source_cte(movie_id: int | None = None) -> str:
     """Was a module-level constant string -- turned into a function so the
     ORDER BY reflects config.get_stream_priority_mode() at query time, not
-    whatever it was when this module first loaded."""
+    whatever it was when this module first loaded.
+
+    # KNM: movie_id limits the ranking to that one movie. A single-title lookup (every
+    # stream request) otherwise ranked all ~330k sources first: ~2.7 s per play open. 2026-12-22
+    """
     lang_clause, _ = _enabled_languages_clause("ms.language")
+    only = f" AND ms.movie_id = {int(movie_id)}" if movie_id is not None else ""
     return f"""
     WITH best_source AS (
         SELECT ms.*, ROW_NUMBER() OVER (
@@ -8407,7 +8412,7 @@ def _best_source_cte() -> str:
         ) AS rn
         FROM movie_sources ms
         JOIN providers pr ON pr.id = ms.provider_id
-        WHERE pr.is_active = 1 AND ms.language_probe_quarantined_at IS NULL AND {lang_clause}
+        WHERE pr.is_active = 1 AND ms.language_probe_quarantined_at IS NULL AND {lang_clause}{only}
     )
 """
 
@@ -10330,7 +10335,12 @@ def get_movie_export_row_by_stream_id(export_stream_id: int) -> dict | None:
     conn = _connect()
     try:
         _, lang_params = _enabled_languages_clause("ms.language")
-        row = conn.execute(_best_source_cte() + """
+        # KNM: find the movie first so the best-source ranking covers only it (see _best_source_cte). 2026-12-22
+        pm = conn.execute("SELECT movie_id FROM movie_category_placements WHERE export_stream_id = ?", (export_stream_id,)).fetchone()
+        if not pm:
+            conn.close()
+            return None
+        row = conn.execute(_best_source_cte(pm[0]) + """
             SELECT
                 m.id AS movie_id, m.name AS name, m.year AS year, m.genre AS genre,
                 m.description AS description, m.duration_secs AS duration_secs, m.poster_url AS poster_url,
