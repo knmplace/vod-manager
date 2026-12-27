@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
@@ -4606,6 +4606,10 @@ class LanguageProbeBulkRetryRequest(BaseModel):
     sources: list[dict[str, object]]
 
 
+class LanguageProbeBulkDeleteRequest(BaseModel):
+    sources: list[dict[str, object]]
+
+
 class LanguageProbeBulkArchiveRequest(BaseModel):
     items: list[dict[str, object]]
 
@@ -4662,6 +4666,9 @@ async def _build_language_mismatch_report() -> dict:
     report["trickle"] = vod_probe.language_trickle_status()
     report["stats"] = await _language_audit_stats()
     report["errors"] = await asyncio.to_thread(vod_db.list_language_probe_errors)
+    # KNM: 2026-12-27 -- the list above is capped; the button needs the real total
+    counts = await asyncio.to_thread(vod_db.count_language_probe_errors)
+    report["error_total"] = sum(c["quarantined"] + c["deferred"] for c in counts.values())
     report["capacity_holds"] = await asyncio.to_thread(vod_db.list_language_probe_capacity_holds)
     # The backlog card represents actual actionable mismatch rows, not every
     # observed source. Wanted-only probe results are history, not review work.
@@ -4840,6 +4847,29 @@ async def bulk_approve_language_probe_errors(body: LanguageProbeBulkApprovalRequ
 async def bulk_retry_language_probe_errors(body: LanguageProbeBulkRetryRequest):
     try:
         return await asyncio.to_thread(vod_db.reset_language_probe_failures, body.sources)
+    except ValueError as exc:
+        raise HTTPException(400, detail=str(exc))
+
+
+# KNM: 2026-12-27 - quarantine review loads large batches with true totals, then deletes them in one call.
+def _language_probe_error_page(providers: list[str], limit: int) -> dict:
+    return {
+        "counts": vod_db.count_language_probe_errors(),
+        "errors": [row for quarantined in (True, False)
+                   for row in vod_db.list_language_probe_errors(limit, providers, quarantined)],
+    }
+
+
+@router.get("/language-probe-errors/", dependencies=_GUARDS)
+async def language_probe_error_list(provider: list[str] = Query(default=[]),
+                                    limit: int = Query(default=3000, ge=1, le=5000)):
+    return await asyncio.to_thread(_language_probe_error_page, provider, limit)
+
+
+@router.post("/language-probe-errors/bulk-delete/", dependencies=_GUARDS)
+async def bulk_delete_language_probe_errors(body: LanguageProbeBulkDeleteRequest):
+    try:
+        return await asyncio.to_thread(vod_db.delete_language_probe_sources, body.sources)
     except ValueError as exc:
         raise HTTPException(400, detail=str(exc))
 

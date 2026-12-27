@@ -9131,11 +9131,95 @@ def delete_language_probe_source(kind: str, source_id: int) -> None:
         delete_episode_source(row["parent_id"], source_id)
 
 
-def list_language_probe_errors(limit: int = 500) -> list[dict]:
+# KNM: 2026-12-27 - the review screen needs true totals and large delete batches.
+LANGUAGE_PROBE_BULK_DELETE_LIMIT = 5000
+
+
+def count_language_probe_errors() -> dict[str, dict[str, int]]:
+    """Errored sources per active provider, not capped by the list limit."""
+    conn = _connect()
+    try:
+        counts: dict[str, dict[str, int]] = {}
+        for table in ("movie_sources", "episode_sources"):
+            for row in conn.execute(f"""
+                SELECT p.name, s.language_probe_quarantined_at IS NOT NULL AS q, COUNT(*) AS n
+                FROM {table} s JOIN providers p ON p.id=s.provider_id
+                WHERE s.language_probe_status='error' AND p.is_active=1
+                GROUP BY p.name, q
+            """):
+                entry = counts.setdefault(row["name"], {"quarantined": 0, "deferred": 0})
+                entry["quarantined" if row["q"] else "deferred"] += row["n"]
+        return counts
+    finally:
+        conn.close()
+
+
+def delete_language_probe_sources(sources: list[dict]) -> dict:
+    """Bulk form of delete_language_probe_source. Only sources still in error are removed."""
+    if not sources or len(sources) > LANGUAGE_PROBE_BULK_DELETE_LIMIT:
+        raise ValueError(f"sources must contain 1 to {LANGUAGE_PROBE_BULK_DELETE_LIMIT} entries")
+    ids: dict[str, list[int]] = {"movie": [], "episode": []}
+    for source in sources:
+        kind, source_id = source.get("kind"), source.get("source_id")
+        if kind not in ids or not isinstance(source_id, int):
+            raise ValueError("each source needs a kind and source_id")
+        ids[kind].append(source_id)
+    count = 0
+    for kind, source_ids in ids.items():
+        table, _, parent_fk = _language_probe_table(kind)
+        # Short transactions so playback and imports are not held up by one long write.
+        for start in range(0, len(source_ids), 500):
+            chunk = source_ids[start:start + 500]
+            marks = ",".join("?" for _ in chunk)
+            with _WRITE_LOCK:
+                conn = _connect()
+                try:
+                    rows = conn.execute(
+                        f"""SELECT id, {parent_fk} AS parent_id, local_file_path FROM {table}
+                            WHERE id IN ({marks}) AND language_probe_status='error'""", chunk).fetchall()
+                    conn.executemany(f"DELETE FROM {table} WHERE id=?", [(r["id"],) for r in rows])
+                    series_ids = set()
+                    for parent_id in {r["parent_id"] for r in rows}:
+                        if kind == "movie":
+                            _purge_if_sourceless_movie(conn, parent_id)
+                            continue
+                        episode = conn.execute("SELECT series_id FROM episodes WHERE id=?", (parent_id,)).fetchone()
+                        if episode:
+                            series_ids.add(episode["series_id"])
+                        _purge_if_sourceless_episode(conn, parent_id)
+                    for series_id in series_ids:
+                        _purge_if_sourceless_series(conn, series_id)
+                    orphaned = [
+                        path for path in {r["local_file_path"] for r in rows if r["local_file_path"]}
+                        if not conn.execute(
+                            """SELECT 1 FROM movie_sources WHERE local_file_path=?
+                               UNION SELECT 1 FROM episode_sources WHERE local_file_path=? LIMIT 1""",
+                            (path, path)).fetchone()
+                    ]
+                    _commit_with_retry(conn)
+                    count += len(rows)
+                finally:
+                    conn.close()
+            for path in orphaned:
+                _delete_file_if_present(path)
+    return {"action": "deleted", "count": count}
+
+
+def list_language_probe_errors(limit: int = 500, providers: list[str] | None = None,
+                               quarantined: bool | None = None) -> list[dict]:
     """List deferred and quarantined language-probe sources awaiting action."""
     conn = _connect()
     try:
-        rows = conn.execute("""
+        extra, params = "", []
+        if providers:
+            extra += f" AND p.name IN ({','.join('?' for _ in providers)})"
+            params += providers
+        movie_extra = episode_extra = extra
+        if quarantined is not None:
+            test = "IS NOT NULL" if quarantined else "IS NULL"
+            movie_extra += f" AND ms.language_probe_quarantined_at {test}"
+            episode_extra += f" AND es.language_probe_quarantined_at {test}"
+        rows = conn.execute(f"""
             SELECT 'movie' AS kind, ms.id AS source_id, ms.movie_id AS item_id,
                    m.name AS title, m.year, ms.provider_id, p.name AS provider_name,
                    ms.language AS configured_language,
@@ -9148,7 +9232,7 @@ def list_language_probe_errors(limit: int = 500) -> list[dict]:
                    ms.language_probe_quarantined_at AS quarantined_at
             FROM movie_sources ms JOIN movies m ON m.id=ms.movie_id
             JOIN providers p ON p.id=ms.provider_id
-            WHERE ms.language_probe_status='error' AND p.is_active=1
+            WHERE ms.language_probe_status='error' AND p.is_active=1{movie_extra}
             UNION ALL
             SELECT 'episode' AS kind, es.id AS source_id, es.episode_id AS item_id,
                    s.name AS title, s.year, es.provider_id, p.name AS provider_name,
@@ -9162,10 +9246,10 @@ def list_language_probe_errors(limit: int = 500) -> list[dict]:
                    es.language_probe_quarantined_at AS quarantined_at
             FROM episode_sources es JOIN episodes e ON e.id=es.episode_id
             JOIN series s ON s.id=e.series_id JOIN providers p ON p.id=es.provider_id
-            WHERE es.language_probe_status='error' AND p.is_active=1
+            WHERE es.language_probe_status='error' AND p.is_active=1{episode_extra}
             ORDER BY quarantined_at DESC, provider_name, title
             LIMIT ?
-        """, (max(1, int(limit)),)).fetchall()
+        """, params + params + [max(1, int(limit))]).fetchall()
         items = []
         for row in rows:
             item = dict(row)
