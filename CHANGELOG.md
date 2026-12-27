@@ -49,6 +49,11 @@ included.
 
 Providers often send the same movie or episode many times under different stream ids, and the review listed every one of them, up to 3,000 files. Each title is now one row per provider, with the number of files behind it. Open a row to play, confirm, retry or delete a single file. Confirm and Retry on the row act on all of that title's files; Delete is only offered per file when there is more than one.
 
+### Probe Issues: delete selections of any size, load up to 10,000 ✅
+
+- Fixed: **Select all loaded** could select more sources than one delete request allowed (for example 3,000 quarantined plus 3,000 deferred), and the delete failed. The screen now sends large selections in groups.
+- Raised the largest load size per section, and the server's per-request delete limit, from 5,000 to 10,000.
+
 ### Probe Issues: true quarantine totals and bulk delete ✅
 
 The Probe Issues screen only ever showed 500 sources and did not say how many were really quarantined. It now shows the true totals (also per provider, and on the Probe issues button of the mismatch report), loads 500 to 5,000 per section (3,000 by default), and deletes a selection of up to 5,000 in one step instead of one request per source. Deleting cannot be undone. Approve and retry still run one source at a time.

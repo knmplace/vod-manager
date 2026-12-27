@@ -4862,7 +4862,7 @@ def _language_probe_error_page(providers: list[str], limit: int) -> dict:
 
 @router.get("/language-probe-errors/", dependencies=_GUARDS)
 async def language_probe_error_list(provider: list[str] = Query(default=[]),
-                                    limit: int = Query(default=3000, ge=1, le=5000)):
+                                    limit: int = Query(default=3000, ge=1, le=10_000)):
     return await asyncio.to_thread(_language_probe_error_page, provider, limit)
 
 

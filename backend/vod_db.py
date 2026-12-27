@@ -9132,7 +9132,7 @@ def delete_language_probe_source(kind: str, source_id: int) -> None:
 
 
 # KNM: 2026-12-27 - the review screen needs true totals and large delete batches.
-LANGUAGE_PROBE_BULK_DELETE_LIMIT = 5000
+LANGUAGE_PROBE_BULK_DELETE_LIMIT = 10_000
 
 
 def count_language_probe_errors() -> dict[str, dict[str, int]]:

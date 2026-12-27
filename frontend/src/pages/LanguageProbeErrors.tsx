@@ -27,7 +27,8 @@ type ProbeError = {
 type Counts = Record<string, { quarantined: number; deferred: number }>
 type Report = { errors?: ProbeError[]; counts?: Counts }
 
-const BATCH_SIZES = [500, 1000, 3000, 5000]
+const BATCH_SIZES = [500, 1000, 3000, 5000, 10000]
+const DELETE_CHUNK = 10000  // KNM: the server rejects larger delete requests 2026-12-27
 const PAGE = 200  // rows drawn at once; selection still covers every loaded row
 
 export default function LanguageProbeErrors() {
@@ -83,13 +84,18 @@ export default function LanguageProbeErrors() {
     if (value === 'delete') {
       if (!window.confirm(`Delete ${targets.length.toLocaleString()} selected source${targets.length === 1 ? '' : 's'}? This cannot be undone.`)) return
       setBusy(`Deleting ${targets.length.toLocaleString()}…`)
+      let deleted = 0
       try {
-        const result = (await api.post('/vod/language-probe-errors/bulk-delete/', { sources: targets.map((row) => ({ kind: row.kind, source_id: row.source_id })) })).data
+        // KNM: two sections can select more than one request allows 2026-12-27
+        for (let start = 0; start < targets.length; start += DELETE_CHUNK) {
+          const sources = targets.slice(start, start + DELETE_CHUNK).map((row) => ({ kind: row.kind, source_id: row.source_id }))
+          deleted += (await api.post('/vod/language-probe-errors/bulk-delete/', { sources })).data.count
+        }
         setSelected(new Set())
         setSelectionAnchor(null)
-        notify(`${result.count.toLocaleString()} sources deleted.`)
+        notify(`${deleted.toLocaleString()} sources deleted.`)
       } catch (e: any) {
-        notify(e?.response?.data?.detail ?? 'Could not delete the selected sources.')
+        notify(`${deleted ? `${deleted.toLocaleString()} sources deleted, then: ` : ''}${e?.response?.data?.detail ?? 'Could not delete the selected sources.'}`)
       } finally {
         setBusy('')
         reload()

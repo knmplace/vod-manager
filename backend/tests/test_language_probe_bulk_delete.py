@@ -72,4 +72,4 @@ def test_bulk_delete_rejects_empty_and_oversized_batches(db):
     with pytest.raises(ValueError):
         db.delete_language_probe_sources([])
     with pytest.raises(ValueError):
-        db.delete_language_probe_sources([{"kind": "movie", "source_id": i} for i in range(1, 5002)])
+        db.delete_language_probe_sources([{"kind": "movie", "source_id": i} for i in range(1, 10_002)])
