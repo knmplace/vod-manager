@@ -4602,6 +4602,10 @@ class LanguageProbeBulkApprovalRequest(BaseModel):
     language: str
 
 
+class LanguageProbeBulkRetryRequest(BaseModel):
+    sources: list[dict[str, object]]
+
+
 class LanguageProbeBulkArchiveRequest(BaseModel):
     items: list[dict[str, object]]
 
@@ -4688,6 +4692,17 @@ async def language_mismatch_report():
 async def language_unknown_report(provider: str | None = None):
     report = await asyncio.to_thread(vod_db.list_language_unknowns, provider_name=provider)
     return await asyncio.to_thread(language_autoclean.annotate_unknowns, report)  # KNM: 2026-11-07 - TMDB hint
+
+
+# KNM: 2026-12-27 - entries behind one grouped review row, loaded only when it is expanded.
+@router.get("/language-unknown-report/members/", dependencies=_GUARDS)
+async def language_unknown_members(kind: str, source_id: int):
+    if kind not in ("movie", "episode"):
+        raise HTTPException(400, detail="kind must be movie or episode")
+    try:
+        return await asyncio.to_thread(vod_db.list_language_unknown_members, kind, source_id)
+    except ValueError as exc:
+        raise HTTPException(400, detail=str(exc))
 
 
 @router.get("/language-trickle/settings/", dependencies=_GUARDS)
@@ -4817,6 +4832,14 @@ async def language_probe_error_action(kind: str, source_id: int, body: LanguageP
 async def bulk_approve_language_probe_errors(body: LanguageProbeBulkApprovalRequest):
     try:
         return await asyncio.to_thread(vod_db.approve_language_probe_sources, body.sources, body.language)
+    except ValueError as exc:
+        raise HTTPException(400, detail=str(exc))
+
+
+@router.post("/language-probe-errors/bulk-retry/", dependencies=_GUARDS)
+async def bulk_retry_language_probe_errors(body: LanguageProbeBulkRetryRequest):
+    try:
+        return await asyncio.to_thread(vod_db.reset_language_probe_failures, body.sources)
     except ValueError as exc:
         raise HTTPException(400, detail=str(exc))
 

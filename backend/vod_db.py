@@ -8985,15 +8985,10 @@ def approve_language_probe_source(kind: str, source_id: int, language: str | Non
             conn.close()
 
 
-def approve_language_probe_sources(sources: list[dict], language: str) -> dict:
-    """Confirm one language for a batch of unknown sources in one transaction."""
-    confirmed_language = str(language or "").strip().upper()
-    enabled = set(get_enabled_languages())
-    if not confirmed_language or confirmed_language not in enabled:
-        raise ValueError("confirmed language must be enabled for playback")
+def _group_probe_sources(sources: list[dict]) -> dict[str, list[int]]:
+    """Validate a bulk source selection and split it by kind."""
     if not sources or len(sources) > 3000:
         raise ValueError("select between 1 and 3000 sources")
-
     grouped: dict[str, list[int]] = {"movie": [], "episode": []}
     seen: set[tuple[str, int]] = set()
     for source in sources:
@@ -9009,6 +9004,47 @@ def approve_language_probe_sources(sources: list[dict], language: str) -> dict:
             raise ValueError("source ids must be positive and unique")
         seen.add(key)
         grouped[kind].append(source_id)
+    return grouped
+
+
+def reset_language_probe_failures(sources: list[dict]) -> dict:
+    """Re-queue many unknown sources at once; anything already reviewed is left alone."""
+    grouped = _group_probe_sources(sources)
+    count = 0
+    with _WRITE_LOCK:
+        conn = _connect()
+        try:
+            for kind, source_ids in grouped.items():
+                if not source_ids:
+                    continue
+                table = "movie_sources" if kind == "movie" else "episode_sources"
+                placeholders = ",".join("?" for _ in source_ids)
+                count += conn.execute(
+                    f"""UPDATE {table}
+                        SET language_probe_status=NULL, language_probe_error=NULL,
+                            language_probe_failures=0, language_probe_last_failed_at=NULL,
+                            language_probe_transient_failures=0, language_probe_transient_at=NULL, language_probe_recheck_at=NULL,
+                            language_probe_quarantined_at=NULL,
+                            language_probe_languages=NULL, language_probe_confidence=NULL,
+                            language_probe_method=NULL, language_probed_at=NULL
+                        WHERE id IN ({placeholders})
+                          AND language_probe_status IN ('unknown','observed')
+                          AND language_probe_decision IS NULL""",
+                    source_ids,
+                ).rowcount
+            _commit_with_retry(conn)
+            return {"action": "retry_queued", "count": count}
+        finally:
+            conn.close()
+
+
+def approve_language_probe_sources(sources: list[dict], language: str) -> dict:
+    """Confirm one language for a batch of unknown sources in one transaction."""
+    confirmed_language = str(language or "").strip().upper()
+    enabled = set(get_enabled_languages())
+    if not confirmed_language or confirmed_language not in enabled:
+        raise ValueError("confirmed language must be enabled for playback")
+    grouped = _group_probe_sources(sources)
 
     now = _now()
     audit_rows: list[tuple] = []
@@ -9742,17 +9778,9 @@ def list_language_mismatches(limit: int = 3000) -> dict:
         conn.close()
 
 
-def list_language_unknowns(limit: int = 3000, provider_name: str | None = None) -> dict:
-    """List probe results with no usable embedded language signal.
-
-    Unknown results are intentionally separate from mismatches: they are not
-    evidence that the configured language is wrong and can never imply an
-    archive action.
-    """
-    conn = _connect()
-    try:
-        rows = []
-        unknown_language_filter = lambda column: f"""CASE
+def _unknown_language_sql(column: str) -> str:
+    """SQL predicate: the stored probe result names no usable language."""
+    return f"""CASE
             WHEN {column} IS NULL OR {column}='' THEN 1
             WHEN json_valid({column})=0 THEN 1
             WHEN json_type({column})='array' THEN
@@ -9764,6 +9792,48 @@ def list_language_unknowns(limit: int = 3000, provider_name: str | None = None) 
                 END
             ELSE 0
         END=1"""
+
+
+def list_language_unknown_members(kind: str, source_id: int) -> list[dict]:
+    """The individual entries behind one grouped Unknown Language Review row."""
+    table, _, parent_fk = _language_probe_table(kind)
+    conn = _connect()
+    try:
+        anchor = conn.execute(
+            f"SELECT provider_id, {parent_fk} AS parent_id, language FROM {table} WHERE id=?", (source_id,)
+        ).fetchone()
+        if not anchor:
+            raise ValueError("language probe source not found")
+        rows = conn.execute(f"""
+            SELECT id AS source_id, provider_stream_id, raw_name, provider_category_name,
+                   container_extension, language_probed_at
+            FROM {table}
+            WHERE provider_id=? AND {parent_fk}=? AND language IS ?
+              AND language_probe_status IN ('unknown','observed')
+              AND language_probe_decision IS NULL
+              AND {_unknown_language_sql('language_probe_languages')}
+            ORDER BY language_probed_at DESC, id
+        """, (anchor["provider_id"], anchor["parent_id"], anchor["language"])).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
+def list_language_unknowns(limit: int = 3000, provider_name: str | None = None) -> dict:
+    """List probe results with no usable embedded language signal.
+
+    Unknown results are intentionally separate from mismatches: they are not
+    evidence that the configured language is wrong and can never imply an
+    archive action.
+
+    One row is returned per title (or episode), provider and configured
+    language: providers often list the same file under many stream ids.
+    ``source_id`` is the newest checked entry, ``source_ids`` all of them.
+    ``count`` and ``provider_counts`` stay entry counts; ``limit`` caps rows.
+    """
+    conn = _connect()
+    try:
+        rows = []
         count_rows = conn.execute(f"""
             SELECT provider_name, COUNT(*) AS total FROM (
                 SELECT p.name AS provider_name, ms.language_probe_languages
@@ -9780,41 +9850,47 @@ def list_language_unknowns(limit: int = 3000, provider_name: str | None = None) 
                   AND es.language_probe_status IN ('unknown','observed')
                   AND es.language_probe_decision IS NULL
             ) candidates
-            WHERE {unknown_language_filter('language_probe_languages')}
+            WHERE {_unknown_language_sql('language_probe_languages')}
             GROUP BY provider_name
         """).fetchall()
         provider_counts = {row["provider_name"]: int(row["total"]) for row in count_rows}
         total_count = sum(provider_counts.values())
         provider_name = str(provider_name or "").strip() or None
+        # KNM: 2026-12-27 - group repeated provider entries; one MAX() makes SQLite take
+        # the bare columns from that newest row.
         for query in (f"""
             SELECT 'movie' AS kind, ms.id AS source_id, m.id AS item_id,
                    m.name AS title, m.year, m.tmdb_id, ms.container_extension,
                    ms.language AS configured_language, ms.language_probe_languages,
                    ms.language_probe_status, ms.language_probe_confidence,
-                   ms.language_probed_at, p.name AS provider_name
+                   MAX(ms.language_probed_at) AS language_probed_at, p.name AS provider_name,
+                   COUNT(*) AS source_count, GROUP_CONCAT(ms.id) AS source_ids
             FROM movie_sources ms JOIN movies m ON m.id=ms.movie_id
             JOIN providers p ON p.id=ms.provider_id
             WHERE p.is_active=1 AND m.review_excluded=0
               AND ms.language_probe_status IN ('unknown','observed')
               AND ms.language_probe_decision IS NULL
-              AND {unknown_language_filter('ms.language_probe_languages')}
+              AND {_unknown_language_sql('ms.language_probe_languages')}
               AND (? IS NULL OR p.name=?)
-            ORDER BY ms.language_probed_at DESC LIMIT ?
+            GROUP BY ms.provider_id, ms.movie_id, ms.language
+            ORDER BY MAX(ms.language_probed_at) DESC LIMIT ?
         """, f"""
             SELECT 'episode' AS kind, es.id AS source_id, s.id AS item_id,
                    s.name AS title, s.year, s.tmdb_id, es.container_extension,
                    es.language AS configured_language, es.language_probe_languages,
                    es.language_probe_status, es.language_probe_confidence,
-                   es.language_probed_at, p.name AS provider_name,
-                   e.season_number, e.episode_number, e.name AS episode_name
+                   MAX(es.language_probed_at) AS language_probed_at, p.name AS provider_name,
+                   e.season_number, e.episode_number, e.name AS episode_name,
+                   COUNT(*) AS source_count, GROUP_CONCAT(es.id) AS source_ids
             FROM episode_sources es JOIN episodes e ON e.id=es.episode_id
             JOIN series s ON s.id=e.series_id JOIN providers p ON p.id=es.provider_id
             WHERE p.is_active=1 AND s.review_excluded=0
               AND es.language_probe_status IN ('unknown','observed')
               AND es.language_probe_decision IS NULL
-              AND {unknown_language_filter('es.language_probe_languages')}
+              AND {_unknown_language_sql('es.language_probe_languages')}
               AND (? IS NULL OR p.name=?)
-            ORDER BY es.language_probed_at DESC LIMIT ?
+            GROUP BY es.provider_id, es.episode_id, es.language
+            ORDER BY MAX(es.language_probed_at) DESC LIMIT ?
         """):
             for row in conn.execute(query, (provider_name, provider_name, limit)).fetchall():
                 item = dict(row)
@@ -9825,6 +9901,7 @@ def list_language_unknowns(limit: int = 3000, provider_name: str | None = None) 
                 if observed and not all(language == "UNKNOWN" for language in observed):
                     continue
                 item["observed_languages"] = observed or ["UNKNOWN"]
+                item["source_ids"] = [int(value) for value in str(item["source_ids"]).split(",")]
                 item["safe_to_apply"] = False
                 item["proposed_language"] = None
                 item["proposed_archive"] = False

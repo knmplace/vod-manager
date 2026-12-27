@@ -43,6 +43,12 @@ included.
 | Poster repair and Fix posters now button | — | ✅ Fork only; not yet proposed (the PRs it waited on, #74, #75, #77 and #78, shipped in v0.3.17) |
 | More poster choices and the tidier poster picker | — | ✅ Fork only; built on this fork's Missing Artwork picker, which has to go upstream first |
 
+## 2026-12-27
+
+### Unknown Language Review lists each title once ✅
+
+Providers often send the same movie or episode many times under different stream ids, and the review listed every one of them, up to 3,000 files. Each title is now one row per provider, with the number of files behind it. Open a row to play, confirm, retry or delete a single file. Confirm and Retry on the row act on all of that title's files; Delete is only offered per file when there is more than one.
+
 ## 2026-12-22
 
 ### Starting a movie no longer waits about 3 seconds in the manager ✅
