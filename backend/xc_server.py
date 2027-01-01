@@ -1408,11 +1408,20 @@ async def _reachable_local_file(local_path: str | None, provider: dict) -> str |
         return None
 
 
+def _response_total_bytes(resp: httpx.Response) -> int:
+    """Full size of the file behind a response, 0 when the upstream does not say."""
+    value = resp.headers.get("content-range", "").rsplit("/", 1)[-1] or resp.headers.get("content-length") or "0"
+    try:
+        return int(value)
+    except ValueError:
+        return 0
+
+
 async def _proxy_vod_stream(
     kind: str, username: str, sources: list[dict], request: Request,
     title: str = "?", duration_secs: int | None = None,
     movie_id: int | None = None, episode_id: int | None = None,
-    xc_client_id: int | None = None,
+    xc_client_id: int | None = None, pin_file: bool = True,
 ) -> Response:
     """Tries each source (provider carrying this movie/episode) in order,
     most-recently-imported first, falling over to the next one if a provider
@@ -1461,6 +1470,21 @@ async def _proxy_vod_stream(
                 break
             await asyncio.sleep(0.1)
 
+    # KNM: 2027-01-01 -- keep serving the same file for a title; another source
+    # is only accepted when its file is exactly the same size.
+    item_id = movie_id if kind == "movie" else episode_id
+    pin = None
+    if pin_file and item_id is not None:
+        sources, pin = vod_db.apply_stream_pin(kind, item_id, sources)
+
+    def same_file(source: dict, total: int) -> bool:
+        return not pin or source["source_id"] == pin["source_id"] or total == pin["file_size"]
+
+    def remember(source: dict, total: int) -> None:
+        if pin_file and item_id is not None and total > 0 and (not pin or source["source_id"] == pin["source_id"]):
+            if not pin or total != pin["file_size"]:
+                vod_db.set_stream_pin(kind, item_id, source["source_id"], total)
+
     last_error = None
     attempts: list[dict] = []
     for idx, source in enumerate(sources):
@@ -1506,6 +1530,14 @@ async def _proxy_vod_stream(
                 logger.warning("[xc_server] %s stream source %d/%d (%s) rclone daemon returned %s id=%s, trying next",
                                 kind, idx + 1, len(sources), provider["name"], last_error, conn_id)
                 continue
+            total = _response_total_bytes(upstream_resp)
+            if not same_file(source, total):
+                last_error = "different file size"
+                attempts.append({"provider": provider["name"], "error": last_error})
+                await upstream_resp.aclose()
+                await rclone_client_http.aclose()
+                continue
+            remember(source, total)
             logger.info("[xc_server] %s stream OPEN id=%s -> provider=%s (source %d/%d) via rclone daemon status=%s",
                         kind, conn_id, provider["name"], idx + 1, len(sources), upstream_resp.status_code)
             vod_db.record_source_success(kind, source["source_id"])
@@ -1544,6 +1576,12 @@ async def _proxy_vod_stream(
                 logger.warning("[xc_server] %s stream source %d/%d (%s) local file missing/unreachable id=%s: %s, trying next",
                                 kind, idx + 1, len(sources), provider["name"], conn_id, source.get("local_file_path"))
                 continue
+            total = os.path.getsize(local_path)
+            if not same_file(source, total):
+                last_error = "different file size"
+                attempts.append({"provider": provider["name"], "error": last_error})
+                continue
+            remember(source, total)
             media_type = mimetypes.guess_type(local_path)[0] or "video/mp4"
             logger.info("[xc_server] %s stream OPEN id=%s -> provider=%s (source %d/%d) local file=%s",
                         kind, conn_id, provider["name"], idx + 1, len(sources), local_path)
@@ -1610,6 +1648,19 @@ async def _proxy_vod_stream(
             vod_db.record_source_failure(kind, source["source_id"])
             continue
 
+        opened_total = _response_total_bytes(upstream_resp)
+        if not same_file(source, opened_total):
+            last_error = "different file size"
+            attempts.append({"provider": provider["name"], "error": last_error})
+            logger.warning("[xc_server] %s stream source %d/%d (%s) is a different file (%d bytes, want %d) id=%s, trying next",
+                            kind, idx + 1, len(sources), provider["name"], opened_total, pin["file_size"], conn_id)
+            await upstream_resp.aclose()
+            await client.aclose()
+            _release_capacity(provider, sub_account_id)
+            _active_sessions.pop(conn_id, None)
+            continue
+        remember(source, opened_total)
+
         logger.info(
             "[xc_server] %s stream OPEN id=%s -> provider=%s (source %d/%d) status=%s connect=%.2fs upstream=%s",
             kind, conn_id, provider["name"], idx + 1, len(sources),
@@ -1644,12 +1695,7 @@ async def _proxy_vod_stream(
                 range_start_byte = int(forward_headers["range"].split("=")[1].split("-")[0])
             except (IndexError, ValueError):
                 pass
-        total_bytes = int(upstream_resp.headers.get("content-length") or 0)
-        if "content-range" in upstream_resp.headers:
-            try:
-                total_bytes = int(upstream_resp.headers["content-range"].rsplit("/", 1)[-1])
-            except ValueError:
-                pass
+        total_bytes = opened_total
 
         _active_sessions[conn_id] = {
             "conn_id": conn_id, "kind": kind, "title": title, "provider_name": provider["name"],
@@ -1915,7 +1961,7 @@ async def preview_movie_source_stream(username: str, password: str, source_id_ex
     if not source or not _movie_allowed(client, source["movie_id"]):
         return Response(status_code=404, content="not found")
     title = f"{source['movie_name']} ({source['movie_year']})" if source.get("movie_year") else source["movie_name"]
-    return await _proxy_vod_stream("movie", username, [source], request, title=title, duration_secs=source.get("duration_secs"), movie_id=source["movie_id"], xc_client_id=client["id"])
+    return await _proxy_vod_stream("movie", username, [source], request, title=title, duration_secs=source.get("duration_secs"), movie_id=source["movie_id"], xc_client_id=client["id"], pin_file=False)
 
 
 @router.get("/preview/series-source/{username}/{password}/{source_id_ext}")
@@ -1929,7 +1975,7 @@ async def preview_episode_source_stream(username: str, password: str, source_id_
     if not source or not _series_allowed(client, source["series_id"]):
         return Response(status_code=404, content="not found")
     title = f"{source['series_name']} S{source['season_number']}E{source['episode_number']} — {source['episode_name']}"
-    return await _proxy_vod_stream("series", username, [source], request, title=title, duration_secs=source.get("duration_secs"), episode_id=source["episode_id"], xc_client_id=client["id"])
+    return await _proxy_vod_stream("series", username, [source], request, title=title, duration_secs=source.get("duration_secs"), episode_id=source["episode_id"], xc_client_id=client["id"], pin_file=False)
 
 
 # Transcoded variants — same auth/lookup, but re-encode to browser-compatible

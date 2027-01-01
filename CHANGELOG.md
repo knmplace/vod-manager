@@ -43,6 +43,20 @@ included.
 | Poster repair and Fix posters now button | — | ✅ Fork only; not yet proposed (the PRs it waited on, #74, #75, #77 and #78, shipped in v0.3.17) |
 | More poster choices and the tidier poster picker | — | ✅ Fork only; built on this fork's Missing Artwork picker, which has to go upstream first |
 
+## 2027-01-01
+
+### A title keeps playing the same file ✅
+
+A movie or episode with several sources could be served from a different file after a re-rank or a failover, which breaks players and media servers that saved data about the file.
+
+- The first source that plays is remembered and used again.
+- Failover is accepted only to a file of exactly the same size. If the only other sources differ, playback fails instead of switching files.
+- The remembered source is released when it is removed, keeps failing, or a source in a better language appears.
+
+### Your primary language ranks first ✅
+
+Sources in your primary language now rank above other enabled languages in every ranking mode, including sources whose provider title carries another language label (for example `ES -`). This also affects which source supplies exported details.
+
 ## 2026-12-27
 
 ### Unknown Language Review lists each title once ✅

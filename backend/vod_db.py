@@ -1187,6 +1187,15 @@ def _migrate(conn: sqlite3.Connection) -> None:
     # result for review; this table keeps the daily operational history used by
     # the live report and prevents resolved items from disappearing from the
     # day's totals.
+    # KNM: 2027-01-01 - which file a title is being served from (see apply_stream_pin).
+    conn.execute("""CREATE TABLE IF NOT EXISTS stream_file_pins (
+        kind      TEXT NOT NULL,
+        item_id   INTEGER NOT NULL,
+        source_id INTEGER NOT NULL,
+        file_size INTEGER NOT NULL,
+        pinned_at TEXT NOT NULL,
+        PRIMARY KEY (kind, item_id)
+    )""")
     conn.execute("""CREATE TABLE IF NOT EXISTS language_probe_runs (
         id                  INTEGER PRIMARY KEY AUTOINCREMENT,
         kind                TEXT NOT NULL,
@@ -2985,6 +2994,24 @@ END"""
 _FAILING_SOURCE_THRESHOLD = 3
 
 
+def _language_rank_sql(source_alias: str) -> str:
+    """0 = primary language, 1 = its name is labelled as another enabled language
+    (e.g. "ES - ...") even though it is tagged primary, 2 = another language.
+
+    # KNM: added 2027-01-01 -- English ranks above Spanish; the order had no
+    # language preference, so the most recently seen source won.
+    """
+    primary = get_primary_language()
+    if not primary.isalpha():
+        primary = "EN"
+    others = [c for c in get_enabled_languages() if c.isalpha() and c != primary and len(c) == 2]
+    labelled = " OR ".join(
+        f"{source_alias}.raw_name LIKE '{c}{sep}%'" for c in others for sep in (" -", "|", " |", ":")
+    ) or "0"
+    return (f"(CASE WHEN COALESCE({source_alias}.language, '{primary}') NOT IN ('{primary}', '{MULTI_LANGUAGE}') THEN 2 "
+            f"WHEN {labelled} THEN 1 ELSE 0 END)")
+
+
 def _source_order_by(source_alias: str, provider_alias: str) -> str:
     """Builds the ORDER BY clause for a multi-source query. source_alias is
     the movie_sources/episode_sources table alias (has raw_name,
@@ -2993,6 +3020,8 @@ def _source_order_by(source_alias: str, provider_alias: str) -> str:
     quality = _QUALITY_TIER_SQL_TEMPLATE.format(a=source_alias)
     language_failed = f"(CASE WHEN COALESCE({source_alias}.language_probe_failures, 0) > 0 THEN 1 ELSE 0 END) ASC"
     failing = f"(CASE WHEN {source_alias}.consecutive_failures >= {_FAILING_SOURCE_THRESHOLD} THEN 1 ELSE 0 END) ASC"
+    # KNM: language before provider/quality preference. 2027-01-01
+    failing = f"{failing}, {_language_rank_sql(source_alias)} ASC"
     mode = get_stream_priority_mode()
     if mode == "quality":
         return f"{language_failed}, {failing}, {quality} DESC, {source_alias}.last_seen_at DESC"
@@ -3393,6 +3422,44 @@ def record_source_failure(kind: str, source_id: int) -> None:
             conn.close()
         finally:
             conn.close()
+
+
+def get_stream_pin(kind: str, item_id: int) -> dict | None:
+    conn = _connect()
+    try:
+        row = conn.execute("SELECT source_id, file_size FROM stream_file_pins WHERE kind=? AND item_id=?",
+                           (kind, item_id)).fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def set_stream_pin(kind: str, item_id: int, source_id: int, file_size: int) -> None:
+    with _WRITE_LOCK:
+        conn = _connect()
+        try:
+            conn.execute("INSERT OR REPLACE INTO stream_file_pins (kind, item_id, source_id, file_size, pinned_at) "
+                         "VALUES (?, ?, ?, ?, ?)", (kind, item_id, source_id, file_size, _now()))
+            _commit_with_retry(conn)
+        finally:
+            conn.close()
+
+
+def apply_stream_pin(kind: str, item_id: int, sources: list[dict]) -> tuple[list[dict], dict | None]:
+    """Puts the pinned source first. Returns (sources, pin); pin is None when
+    nothing binds this request: no pin, its source is gone or keeps failing, or
+    a better-language source now exists.
+
+    # KNM: 2027-01-01 -- clients cache a title's size and first/last bytes, so a
+    # stream id that switched files broke playback.
+    """
+    pin = get_stream_pin(kind, item_id)
+    pinned = next((s for s in sources if pin and s["source_id"] == pin["source_id"]), None)
+    if (not pinned
+            or (pinned.get("consecutive_failures") or 0) >= _FAILING_SOURCE_THRESHOLD
+            or pinned.get("language_rank", 0) > min(s.get("language_rank", 0) for s in sources)):
+        return sources, None
+    return [pinned] + [s for s in sources if s is not pinned], pin
 
 
 def record_source_success(kind: str, source_id: int) -> None:
@@ -10479,7 +10546,7 @@ def list_movie_sources_for_streaming(movie_id: int) -> list[dict]:
         rows = conn.execute(f"""
             SELECT ms.id AS source_id, ms.provider_id, ms.provider_stream_id, ms.container_extension,
                    ms.plex_rating_key, ms.local_file_path, ms.file_size_bytes, ms.consecutive_failures AS consecutive_failures,
-                   p.name AS provider_name
+                   p.name AS provider_name, {_language_rank_sql('ms')} AS language_rank
             FROM movie_sources ms
             JOIN providers p ON p.id = ms.provider_id
             WHERE ms.movie_id = ? AND p.is_active = 1 AND ms.language_probe_quarantined_at IS NULL
@@ -11977,7 +12044,7 @@ def list_episode_sources_for_streaming(episode_id: int) -> list[dict]:
         rows = conn.execute(f"""
             SELECT es.id AS source_id, es.provider_id, es.provider_stream_id, es.container_extension,
                    es.plex_rating_key, es.local_file_path, es.file_size_bytes, es.consecutive_failures AS consecutive_failures,
-                   p.name AS provider_name
+                   p.name AS provider_name, {_language_rank_sql('es')} AS language_rank
             FROM episode_sources es
             JOIN providers p ON p.id = es.provider_id
             WHERE es.episode_id = ? AND p.is_active = 1 AND es.language_probe_quarantined_at IS NULL
