@@ -6774,11 +6774,12 @@ def list_sync_categories() -> list[dict]:
     configured — what the scheduled/manual sync walks."""
     conn = _connect()
     try:
+        # KNM: 2027-01-01 -- the language_auto marker is not a list source; those categories are never walked
         rows = conn.execute("""
             SELECT * FROM categories
             WHERE (sync_sources IS NOT NULL AND sync_sources != '')
-               OR (sync_source IS NOT NULL AND sync_source != '')
-        """).fetchall()
+               OR (sync_source IS NOT NULL AND sync_source != '' AND sync_source != ?)
+        """, (LANGUAGE_AUTO_SOURCE,)).fetchall()
         conn.close()
         return [dict(r) for r in rows]
     finally:

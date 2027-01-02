@@ -128,7 +128,8 @@ async def sync_category(category_id: int) -> dict:
     sources: list[str] = []
     if category.get("sync_sources"):
         sources = json.loads(category["sync_sources"])
-    if not sources and category.get("sync_source"):
+    # KNM: 2027-01-01 -- the automatic language categories' marker is not a list source
+    if not sources and category.get("sync_source") and category["sync_source"] != vod_db.LANGUAGE_AUTO_SOURCE:
         sources = [category["sync_source"]]
     if not sources:
         raise ValueError(f"category {category_id} has no list sources configured")

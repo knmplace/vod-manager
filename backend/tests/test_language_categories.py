@@ -473,3 +473,19 @@ def test_preexisting_smart_spanish_series_is_reused_not_duplicated(on):
     assert len(rows) == 1
     assert rows[0]["category_id"] == smart_id
     assert len([c for c in db.list_categories("series") if c["name"] == "Spanish Series"]) == 1
+
+
+# ── Manual/scheduled list sync must never walk the automatic language categories ──
+
+def test_list_sync_skips_language_categories(on):
+    db = on
+    action = db.upsert_category("Action", "movie")
+    _movie(db, "Sync Skip", ["ES"], [action])
+    db.ensure_language_categories("movie")
+    assert _category_named(db, "Spanish Movies", "movie")["sync_source"] == AUTO
+    db.set_category_sync_sources(action, ["mdblist:1"])
+
+    names = [c["name"] for c in db.list_sync_categories()]
+
+    assert "Action" in names
+    assert "Spanish Movies" not in names

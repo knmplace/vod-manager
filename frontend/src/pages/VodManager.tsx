@@ -1556,6 +1556,12 @@ const PROVIDER_TYPE_LABELS: Record<'xc' | 'plex' | 'emby' | 'jellyfin' | 'librar
 // mostly ISO 639-1 language codes, but IPTV providers also commonly use
 // country-style or regional codes (BR, EXYU, ALB, MULTI-LANG...) that have
 // no ISO equivalent. Unknown codes just show their raw form, never hidden.
+// KNM: 2027-01-01 -- automatic language categories carry this sync_source marker; it is not a list source.
+const LANGUAGE_AUTO_SOURCE = 'language_auto'
+function hasListSource(c: { sync_source: string | null; sync_sources: string | null }): boolean {
+  return !!c.sync_sources || (!!c.sync_source && c.sync_source !== LANGUAGE_AUTO_SOURCE)
+}
+
 const LANGUAGE_CODE_NAMES: Record<string, string> = {
   EN: 'English', AR: 'Arabic', FR: 'French', ES: 'Spanish', DE: 'German',
   IT: 'Italian', PT: 'Portuguese', BR: 'Brazilian Portuguese', RU: 'Russian',
@@ -5533,7 +5539,7 @@ function CategoriesModal({ contentType, categories, qc, onView, onClose }: {
   })
   function parseCategorySources(c: Category): string[] {
     if (c.sync_sources) { try { return JSON.parse(c.sync_sources) } catch { /* fall through */ } }
-    return c.sync_source ? [c.sync_source] : []
+    return c.sync_source && c.sync_source !== LANGUAGE_AUTO_SOURCE ? [c.sync_source] : []
   }
 
   const [evaluateResult, setEvaluateResult] = useState<string | null>(null)
@@ -5626,7 +5632,7 @@ function CategoriesModal({ contentType, categories, qc, onView, onClose }: {
         <span className="text-sm font-medium">{contentType === 'movie' ? 'Movie Categories' : 'TV Show Categories'}</span>
       </div>
       <div className="p-4 text-xs space-y-3 overflow-y-auto">
-        {categories.some((c) => !c.is_smart && !!(c.sync_source || c.sync_sources)) && (
+        {categories.some((c) => !c.is_smart && hasListSource(c)) && (
           <p className="text-muted-foreground">
             List-linked categories only update when you click Sync now, unless they have a schedule. The dropdown on each one picks hourly
             to weekly; <b>global</b> follows <b>List Sync (hrs)</b> under <b>Configuration → Refresh Schedule</b>, which is currently <b>{globalSyncText}</b>.
@@ -5752,7 +5758,7 @@ function CategoriesModal({ contentType, categories, qc, onView, onClose }: {
                     if (v !== c.sort_order) setCategorySortOrder.mutate({ id: c.id, sort_order: v })
                   }}
                 />
-                {!c.is_smart && !!(c.sync_source || c.sync_sources) && (
+                {!c.is_smart && hasListSource(c) && (
                   <select
                     className={inputCls('w-28 text-[10px]')}
                     title={`How often this category re-syncs from its list. "global" follows List Sync (hrs) under Configuration → Refresh Schedule (currently ${globalSyncText}; off by default, which means only Sync now updates it).`}
@@ -9350,7 +9356,7 @@ export default function VodManager({ activeTab, setActiveTab, dvrSubTab, setDvrS
   const movieCategories  = categoriesQuery.data?.filter((c) => c.content_type === 'movie')  ?? []
   const seriesCategories = categoriesQuery.data?.filter((c) => c.content_type === 'series') ?? []
   const listGroups = (include: (src: string) => boolean) => Object.values(
-    (categoriesQuery.data ?? []).filter((c) => !!c.sync_source && include(c.sync_source)).reduce((acc, c) => {
+    (categoriesQuery.data ?? []).filter((c) => !!c.sync_source && c.sync_source !== LANGUAGE_AUTO_SOURCE && include(c.sync_source)).reduce((acc, c) => {
       const key = c.sync_source as string
       if (!acc[key]) acc[key] = { sync_source: key, categories: [] as Category[] }
       acc[key].categories.push(c)
@@ -12153,8 +12159,8 @@ export default function VodManager({ activeTab, setActiveTab, dvrSubTab, setDvrS
             <span>
               <span className="font-medium">Put other-language copies in their own category (Spanish Movies, Spanish Series)</span>
               <span className="block text-muted-foreground">
-                Titles that exist only in a non-primary enabled language are exported once, under that language's category,
-                with the same TMDB id as the English copy. Set the language tag (es) on those categories in Dispatcharr.
+                Titles that exist only in a non-primary enabled language are exported once, under that language's category.
+                In Dispatcharr, set that category's Language (Language dropdown in the account's VOD category settings) so it stays separate from the English copy.
               </span>
             </span>
           </label>
