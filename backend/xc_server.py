@@ -356,6 +356,7 @@ def _handle_player_api_action(action: str, params, authenticated: dict) -> dict 
         return [_LIVE_PLACEHOLDER_STREAM]
 
     if action == "get_vod_categories":
+        vod_db.ensure_language_categories("movie")  # KNM: 2027-01-01 -- language category must exist before the list
         return [
             {"category_id": str(c["id"]), "category_name": c["name"], "parent_id": 0}
             for c in vod_db.list_categories(content_type="movie", active_only=True)
@@ -449,6 +450,7 @@ def _handle_player_api_action(action: str, params, authenticated: dict) -> dict 
         }
 
     if action == "get_series_categories":
+        vod_db.ensure_language_categories("series")  # KNM: 2027-01-01 -- language category must exist before the list
         return [
             {"category_id": str(c["id"]), "category_name": c["name"], "parent_id": 0}
             for c in vod_db.list_categories(content_type="series", active_only=True)

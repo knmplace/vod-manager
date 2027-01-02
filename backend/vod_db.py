@@ -27,6 +27,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import config  # KNM: 2027-01-01 -- language-category toggle is read at export time
 from config import (
     DATA_DIR, get_config, get_duplicate_finder_auto_merge_tmdb,
     get_duplicate_finder_auto_merge_year_tolerance,
@@ -6951,6 +6952,10 @@ def list_categories(content_type: str | None = None, active_only: bool = False, 
     (the admin Manage Categories UI, seeding checks, etc.) wants the
     default False -- disabled categories should still be visible/manageable
     there, not disappear."""
+    if with_counts:  # KNM: 2027-01-01 -- language categories needed by remapped titles exist before counting
+        for ctype in ("movie", "series"):
+            if content_type in (None, ctype):
+                ensure_language_categories(ctype)
     conn = _connect()
     try:
         where = []
@@ -6960,6 +6965,10 @@ def list_categories(content_type: str | None = None, active_only: bool = False, 
             params.append(content_type)
         if active_only:
             where.append("is_active=1")
+            # KNM: 2027-01-01 -- auto language categories are not offered to Dispatcharr while the toggle is off
+            if not config.get_language_categories_enabled():
+                where.append("COALESCE(sync_source, '') <> ?")
+                params.append(LANGUAGE_AUTO_SOURCE)
         clause = f"WHERE {' AND '.join(where)}" if where else ""
         rows = conn.execute(f"SELECT * FROM categories {clause} ORDER BY sort_order, name", params).fetchall()
         result = [dict(r) for r in rows]
@@ -6975,6 +6984,23 @@ def list_categories(content_type: str | None = None, active_only: bool = False, 
                     counts[r["category_id"]] = r["c"]
             for c in result:
                 c["item_count"] = counts.get(c["id"], 0)
+            # KNM: 2027-01-01 -- remapped titles are counted under their language category (genre counts unchanged)
+            lang_counts: dict[tuple[str, str], int] = {}
+            for ctype, table, col in (("movie", "movie_category_placements", "movie_id"),
+                                      ("series", "series_category_placements", "series_id")):
+                if content_type and content_type != ctype:
+                    continue
+                lang_map = _pure_language_map(ctype)
+                if not lang_map:
+                    continue
+                placed = {r[0] for r in conn.execute(f"SELECT DISTINCT {col} FROM {table}").fetchall()}
+                for item in placed & lang_map.keys():
+                    key = (_language_category_name(lang_map[item], ctype), ctype)
+                    lang_counts[key] = lang_counts.get(key, 0) + 1
+            for c in result:
+                key = (c["name"], c["content_type"])
+                if key in lang_counts:
+                    c["item_count"] = lang_counts[key]
         conn.close()
         return result
     finally:
@@ -7214,6 +7240,11 @@ def get_movie_category_ids(movie_id: int) -> list[int]:
     per-client category allowlist to decide whether a restricted client may
     reach a movie via a route (e.g. preview) that isn't already filtered by
     a specific category placement's export id."""
+    # KNM: 2027-01-01 -- a language-remapped title is allowed only via its language category
+    code = _pure_language_map("movie", movie_id).get(movie_id)
+    if code:
+        cat = _language_category_row(code, "movie", create=False)
+        return [cat["id"]] if cat and cat["is_active"] else []
     conn = _connect()
     try:
         rows = conn.execute("SELECT category_id FROM movie_category_placements WHERE movie_id=?", (movie_id,)).fetchall()
@@ -7225,6 +7256,11 @@ def get_movie_category_ids(movie_id: int) -> list[int]:
 
 def get_series_category_ids(series_id: int) -> list[int]:
     """Series equivalent of get_movie_category_ids — see there."""
+    # KNM: 2027-01-01 -- a language-remapped title is allowed only via its language category
+    code = _pure_language_map("series", series_id).get(series_id)
+    if code:
+        cat = _language_category_row(code, "series", create=False)
+        return [cat["id"]] if cat and cat["is_active"] else []
     conn = _connect()
     try:
         rows = conn.execute("SELECT category_id FROM series_category_placements WHERE series_id=?", (series_id,)).fetchall()
@@ -8484,6 +8520,219 @@ def _best_source_cte(movie_id: int | None = None) -> str:
 """
 
 
+# ── Language categories (KNM) ────────────────────────────────────────────────
+# KNM: 2027-01-01 -- with the user toggle on (config.get_language_categories_enabled,
+# default OFF), titles whose every source is one enabled non-primary language (e.g.
+# Spanish) export once under an automatic "<Language> Movies" / "<Language> Series"
+# category, with the same tmdb_id as the English copy. Export-time remap only:
+# placements are never moved, so switching the toggle off restores the old export.
+
+# Mirrors LANGUAGE_CODE_NAMES in frontend/src/pages/VodManager.tsx; unknown codes use the code.
+_LANGUAGE_CATEGORY_NAMES = {
+    "EN": "English", "AR": "Arabic", "FR": "French", "ES": "Spanish", "DE": "German",
+    "IT": "Italian", "PT": "Portuguese", "BR": "Brazilian Portuguese", "RU": "Russian",
+    "TR": "Turkish", "PL": "Polish", "NL": "Dutch", "GR": "Greek", "HU": "Hungarian",
+    "BG": "Bulgarian", "RO": "Romanian", "SE": "Swedish", "NO": "Norwegian", "DK": "Danish",
+    "FI": "Finnish", "CZ": "Czech", "SK": "Slovak", "HR": "Croatian", "SR": "Serbian",
+    "SL": "Slovenian", "UA": "Ukrainian", "HI": "Hindi", "ZH": "Chinese", "JA": "Japanese", "KO": "Korean",
+}
+# sync_source marker on categories this feature created; hidden from exports while the toggle is off.
+LANGUAGE_AUTO_SOURCE = "language_auto"
+
+
+def _normalize_language_code(raw) -> str:
+    """'ES-', "'ES", 'es' -> 'ES'; 'ENG' -> 'EN'; blank/None -> ''."""
+    code = re.sub(r"[^A-Za-z]", "", str(raw or "")).upper()
+    return "EN" if code == "ENG" else code
+
+
+def _language_category_name(code: str, content_type: str) -> str:
+    return f"{_LANGUAGE_CATEGORY_NAMES.get(code, code)} {'Movies' if content_type == 'movie' else 'Series'}"
+
+
+def _language_codes() -> tuple[str, set[str]]:
+    """(primary, enabled non-primary 2-letter codes), normalised. Same sources as _language_rank_sql."""
+    primary = _normalize_language_code(get_primary_language()) or "EN"
+    enabled = {_normalize_language_code(c) for c in get_enabled_languages()}
+    enabled = {c for c in enabled if c != primary and len(c) == 2 and c.isalpha()}
+    return primary, enabled
+
+
+def _pure_language_map(content_type: str, item_id: int | None = None) -> dict[int, str]:
+    """movie/series id -> language code, for titles whose every source (movie_sources /
+    series_sources, any provider, any quarantine state) is one enabled non-primary
+    language. Any primary, MULTI, blank or unknown source keeps the title as it is today.
+    With several such languages the lowest code wins (deterministic). Empty when the toggle is off."""
+    if not config.get_language_categories_enabled():
+        return {}
+    _, enabled = _language_codes()
+    if not enabled:
+        return {}
+    table, id_col = ("movie_sources", "movie_id") if content_type == "movie" else ("series_sources", "series_id")
+    where = f" WHERE {id_col} = ?" if item_id is not None else ""
+    conn = _connect()
+    try:
+        rows = conn.execute(
+            f"SELECT {id_col} AS item_id, language FROM {table}{where} GROUP BY {id_col}, language",
+            (item_id,) if item_id is not None else ()).fetchall()
+    finally:
+        conn.close()
+    seen: dict[int, set[str]] = {}
+    for r in rows:
+        seen.setdefault(r["item_id"], set()).add(_normalize_language_code(r["language"]))
+    return {item: sorted(codes)[0] for item, codes in seen.items() if codes <= enabled}
+
+
+def _language_category_row(code: str, content_type: str, create: bool) -> dict | None:
+    name = _language_category_name(code, content_type)
+    select = "SELECT * FROM categories WHERE name=? AND content_type=?"
+    conn = _connect()
+    try:
+        row = conn.execute(select, (name, content_type)).fetchone()
+    finally:
+        conn.close()
+    if row or not create:
+        return dict(row) if row else None
+    with _WRITE_LOCK:
+        conn = _connect()
+        try:
+            if not conn.execute(select, (name, content_type)).fetchone():
+                conn.execute(
+                    "INSERT INTO categories (name, content_type, is_smart, sort_order, rule_json, sync_source, created_at) "
+                    "VALUES (?,?,0,0,NULL,?,?)",
+                    (name, content_type, LANGUAGE_AUTO_SOURCE, _now()),
+                )
+                _commit_with_retry(conn)
+            row = conn.execute(select, (name, content_type)).fetchone()
+        finally:
+            conn.close()
+    return dict(row) if row else None
+
+
+def _language_categories_for(content_type: str, codes) -> dict[str, dict | None]:
+    """code -> its active language category (created on first need). None when the category is disabled."""
+    out = {}
+    for code in sorted(set(codes)):
+        cat = _language_category_row(code, content_type, create=True)
+        out[code] = cat if cat and cat["is_active"] else None
+    return out
+
+
+def ensure_language_categories(content_type: str) -> None:
+    """Creates the language category rows this content type needs, before the XC category
+    list is built. Writes nothing for a category that already exists. No-op when the toggle is off."""
+    _language_categories_for(content_type, _pure_language_map(content_type).values())
+
+
+def hidden_language_category_ids() -> set[int]:
+    """While the toggle is off, the auto-created language categories are not exported."""
+    if config.get_language_categories_enabled():
+        return set()
+    conn = _connect()
+    try:
+        return {r["id"] for r in conn.execute(
+            "SELECT id FROM categories WHERE sync_source=?", (LANGUAGE_AUTO_SOURCE,)).fetchall()}
+    finally:
+        conn.close()
+
+
+def _remap_language_rows(rows: list[dict], content_type: str, id_key: str, export_key: str) -> list[dict]:
+    """Export-time remap of placement rows. A remapped title keeps only its lowest export id
+    among its rows (rows already hold active categories only) and takes the language category."""
+    lang_map = _pure_language_map(content_type)
+    hidden = hidden_language_category_ids()
+    if not lang_map and not hidden:
+        return rows
+    out_rows = [r for r in rows if r["category_id"] not in hidden]
+    if not lang_map:
+        return out_rows
+    hit = {r[id_key] for r in out_rows if r[id_key] in lang_map}
+    cats = _language_categories_for(content_type, (lang_map[i] for i in hit))
+    chosen: dict = {}
+    for r in out_rows:
+        item = r[id_key]
+        if item in lang_map and (item not in chosen or r[export_key] < chosen[item][export_key]):
+            chosen[item] = r
+    out = []
+    for r in out_rows:
+        item = r[id_key]
+        if item not in lang_map:
+            out.append(r)
+        elif chosen[item] is r:
+            cat = cats[lang_map[item]]
+            if cat is not None:
+                out.append({**r, "category_id": cat["id"], "category_name": cat["name"], "name_suffix": ""})
+    return out
+
+
+def _remapped_export_lookup(kind: str, export_id: int) -> tuple[int, str] | None:
+    """(item id, language code) when this export id belongs to a language-remapped title.
+    Every old export id of that title resolves here, whatever category it was placed in."""
+    table, export_col, id_col = (
+        ("movie_category_placements", "export_stream_id", "movie_id") if kind == "movie"
+        else ("series_category_placements", "export_series_id", "series_id"))
+    conn = _connect()
+    try:
+        row = conn.execute(f"SELECT {id_col} FROM {table} WHERE {export_col} = ?", (export_id,)).fetchone()
+    finally:
+        conn.close()
+    if not row:
+        return None
+    code = _pure_language_map(kind, row[0]).get(row[0])
+    return (row[0], code) if code else None
+
+
+def _movie_language_export_row(movie_id: int, export_stream_id: int, code: str) -> dict | None:
+    cat = _language_categories_for("movie", [code])[code]
+    if cat is None:
+        return None
+    _, lang_params = _enabled_languages_clause("ms.language")
+    conn = _connect()
+    try:
+        row = conn.execute(_best_source_cte(movie_id) + """
+            SELECT
+                m.id AS movie_id, m.name AS name, m.year AS year, m.genre AS genre,
+                m.description AS description, m.duration_secs AS duration_secs, m.poster_url AS poster_url,
+                m.cast_list AS cast_list, m.director AS director, m.country AS country,
+                m.rating AS rating, m.release_date AS release_date, m.is_adult AS is_adult,
+                m.tmdb_id AS tmdb_id, m.imdb_id AS imdb_id, m.trailer_key AS trailer_key,
+                ms.provider_id AS provider_id, ms.provider_stream_id AS provider_stream_id,
+                ms.container_extension AS container_extension, ms.bitrate AS bitrate
+            FROM movies m
+            LEFT JOIN best_source ms ON ms.movie_id = m.id AND ms.rn = 1
+            WHERE m.id = ? AND m.stream_blocked = 0
+        """, (*lang_params, movie_id)).fetchone()
+    finally:
+        conn.close()
+    if not row:
+        return None
+    return {**dict(row), "export_stream_id": export_stream_id, "name_suffix": "",
+            "category_id": cat["id"], "category_name": cat["name"]}
+
+
+def _series_language_export_row(series_id: int, export_series_id: int, code: str) -> dict | None:
+    cat = _language_categories_for("series", [code])[code]
+    if cat is None:
+        return None
+    conn = _connect()
+    try:
+        row = conn.execute("""
+            SELECT
+                s.id AS series_id, s.name AS name, s.year AS year, s.genre AS genre,
+                s.description AS description, s.poster_url AS poster_url,
+                s.cast_list AS cast_list, s.director AS director, s.country AS country,
+                s.rating AS rating, s.release_date AS release_date,
+                s.tmdb_id AS tmdb_id, s.imdb_id AS imdb_id, s.trailer_key AS trailer_key
+            FROM series s WHERE s.id = ?
+        """, (series_id,)).fetchone()
+    finally:
+        conn.close()
+    if not row:
+        return None
+    return {**dict(row), "export_series_id": export_series_id, "name_suffix": "",
+            "category_id": cat["id"], "category_name": cat["name"]}
+
+
 def get_movie_export_rows() -> list[dict]:
     """One row per (movie, category placement) for the XC get_vod_streams export.
 
@@ -8513,7 +8762,8 @@ def get_movie_export_rows() -> list[dict]:
             ORDER BY m.name
         """, lang_params).fetchall()
         conn.close()
-        return [dict(r) for r in rows]
+        # KNM: 2027-01-01 -- language titles export once under their language category (toggle, default off)
+        return _remap_language_rows([dict(r) for r in rows], "movie", "movie_id", "export_stream_id")
     finally:
         conn.close()
 
@@ -10560,6 +10810,10 @@ def list_movie_sources_for_streaming(movie_id: int) -> list[dict]:
 
 
 def get_movie_export_row_by_stream_id(export_stream_id: int) -> dict | None:
+    # KNM: 2027-01-01 -- language-remapped titles resolve to their language category; any old id works
+    remapped = _remapped_export_lookup("movie", export_stream_id)
+    if remapped:
+        return _movie_language_export_row(remapped[0], export_stream_id, remapped[1])
     conn = _connect()
     try:
         _, lang_params = _enabled_languages_clause("ms.language")
@@ -10587,6 +10841,9 @@ def get_movie_export_row_by_stream_id(export_stream_id: int) -> dict | None:
             LIMIT 1
         """, (*lang_params, export_stream_id)).fetchone()
         conn.close()
+        # KNM: 2027-01-01 -- a category hidden while the language toggle is off is not exported
+        if row and row["category_id"] in hidden_language_category_ids():
+            return None
         return dict(row) if row else None
     finally:
         conn.close()
@@ -11966,12 +12223,17 @@ def get_series_export_rows() -> list[dict]:
             ORDER BY s.name
         """).fetchall()
         conn.close()
-        return [dict(r) for r in rows]
+        # KNM: 2027-01-01 -- language titles export once under their language category (toggle, default off)
+        return _remap_language_rows([dict(r) for r in rows], "series", "series_id", "export_series_id")
     finally:
         conn.close()
 
 
 def get_series_export_row_by_export_id(export_series_id: int) -> dict | None:
+    # KNM: 2027-01-01 -- language-remapped titles resolve to their language category; any old id works
+    remapped = _remapped_export_lookup("series", export_series_id)
+    if remapped:
+        return _series_language_export_row(remapped[0], export_series_id, remapped[1])
     conn = _connect()
     try:
         row = conn.execute("""
@@ -11990,6 +12252,9 @@ def get_series_export_row_by_export_id(export_series_id: int) -> dict | None:
             LIMIT 1
         """, (export_series_id,)).fetchone()
         conn.close()
+        # KNM: 2027-01-01 -- a category hidden while the language toggle is off is not exported
+        if row and row["category_id"] in hidden_language_category_ids():
+            return None
         return dict(row) if row else None
     finally:
         conn.close()

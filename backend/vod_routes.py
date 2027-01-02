@@ -35,6 +35,7 @@ from config import (
     get_mdblist_artwork_settings,
     get_mdblist_artwork_usage,
     get_openai_api_key,
+    get_language_categories_enabled,  # KNM: 2027-01-01 -- language-category toggle
     get_primary_language,
     get_refresh_settings,
     get_smtp_settings,
@@ -54,6 +55,7 @@ from config import (
     save_mdblist_api_key,
     save_mdblist_artwork_settings,
     save_openai_api_key,
+    save_language_categories_enabled,  # KNM: 2027-01-01 -- language-category toggle
     save_primary_language,
     save_refresh_settings,
     save_smtp_settings,
@@ -1105,6 +1107,22 @@ async def get_enabled_languages_settings():
 @router.get("/primary-language/", dependencies=_GUARDS)
 async def get_primary_language_settings():
     return {"code": get_primary_language()}
+
+
+# KNM: 2027-01-01 -- toggle (default off) for "<Language> Movies/Series" export categories
+@router.get("/language-categories/", dependencies=_GUARDS)
+async def get_language_categories_settings():
+    return {"enabled": get_language_categories_enabled()}
+
+
+class LanguageCategoriesRequest(BaseModel):
+    enabled: bool
+
+
+@router.post("/language-categories/", dependencies=_GUARDS)
+async def save_language_categories_settings(body: LanguageCategoriesRequest):
+    save_language_categories_enabled(body.enabled)
+    return {"ok": True, "enabled": get_language_categories_enabled()}
 
 
 @router.post("/primary-language/", dependencies=_GUARDS)

@@ -912,6 +912,16 @@ def save_primary_language(code: str) -> None:
     _update_raw(lambda data: data.__setitem__("primary_playback_language", cleaned))
 
 
+# KNM: 2027-01-01 -- user toggle (default OFF) for exporting non-primary-language
+# titles under their own "<Language> Movies/Shows" category. Off = export as before.
+def get_language_categories_enabled() -> bool:
+    return bool(_read_raw().get("language_categories_enabled", False))
+
+
+def save_language_categories_enabled(enabled: bool) -> None:
+    _update_raw(lambda data: data.__setitem__("language_categories_enabled", bool(enabled)))
+
+
 _LANGUAGE_TRICKLE_DEFAULTS = {
     "language_trickle_enabled": False,
     "language_trickle_probes_per_cycle": 15,

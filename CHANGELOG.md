@@ -57,6 +57,15 @@ A movie or episode with several sources could be served from a different file af
 
 Sources in your primary language now rank above other enabled languages in every ranking mode, including sources whose provider title carries another language label (for example `ES -`). This also affects which source supplies exported details.
 
+### Optional: other-language copies in their own category ✅
+
+A new switch on the Primary Language section, off by default, puts titles that exist only in another enabled language (for example Spanish) into one category of their own: "Spanish Movies" or "Spanish Series".
+
+- Each such title is exported once, in that language category, with the same TMDB id as the English copy, so the player merges the two and plays the Spanish copy first.
+- Titles that also exist in your primary language are exported as before.
+- Turning the switch off returns the export to exactly what it was. The automatic categories are hidden from Dispatcharr while off and keep any titles you placed in them.
+- In Dispatcharr, set the language tag (es) on the Spanish categories.
+
 ## 2026-12-27
 
 ### Unknown Language Review lists each title once ✅

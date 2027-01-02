@@ -7391,6 +7391,20 @@ export default function VodManager({ activeTab, setActiveTab, dvrSubTab, setDvrS
     },
     onError: (err: any) => notify(err?.response?.data?.detail ?? 'Could not save primary language.'),
   })
+  // KNM: 2027-01-01 -- user toggle, default off: other-language copies get their own "<Language> Movies/Series" category.
+  const languageCategoriesQuery = useQuery<{ enabled: boolean }>({
+    queryKey: ['vod-language-categories'],
+    queryFn: () => api.get('/vod/language-categories/').then((r) => r.data),
+  })
+  const saveLanguageCategories = useMutation({
+    mutationFn: (enabled: boolean) => api.post('/vod/language-categories/', { enabled }).then((r) => r.data),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['vod-language-categories'] })
+      qc.invalidateQueries({ queryKey: ['vod-categories'] })
+      notify('Language category setting saved.')
+    },
+    onError: (err: any) => notify(err?.response?.data?.detail ?? 'Could not save the language category setting.'),
+  })
 
   // Language backfill + retroactive movie/series language split (beads-974
   // Step 3): one-off maintenance actions, previously only runnable via a
@@ -12125,6 +12139,25 @@ export default function VodManager({ activeTab, setActiveTab, dvrSubTab, setDvrS
               Save primary language
             </Button>
           </div>
+        </SectionCard>
+        {/* KNM: 2027-01-01 -- default off; when off, export is exactly as before */}
+        <SectionCard title="Language Categories" description="Optional. Off by default." className="col-span-full order-last" icon={<Languages size={14} />}>
+          <label className="flex items-start gap-2 text-xs">
+            <input
+              type="checkbox"
+              className="mt-0.5 shrink-0"
+              checked={languageCategoriesQuery.data?.enabled ?? false}
+              disabled={saveLanguageCategories.isPending || languageCategoriesQuery.data === undefined}
+              onChange={(e) => saveLanguageCategories.mutate(e.target.checked)}
+            />
+            <span>
+              <span className="font-medium">Put other-language copies in their own category (Spanish Movies, Spanish Series)</span>
+              <span className="block text-muted-foreground">
+                Titles that exist only in a non-primary enabled language are exported once, under that language's category,
+                with the same TMDB id as the English copy. Set the language tag (es) on those categories in Dispatcharr.
+              </span>
+            </span>
+          </label>
         </SectionCard>
         <SectionCard title="Enabled Playback Languages" icon={<Play size={14} />}>
           <p className="text-xs text-muted-foreground">
